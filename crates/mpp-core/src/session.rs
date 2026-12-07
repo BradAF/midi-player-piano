@@ -1023,13 +1023,20 @@ impl Engine {
         }
     }
 
-    /// Where the song is now (µs).
+    /// Where the song is now (µs): by the clock, but not past the next message still to send,
+    /// so a note that came due while a command was being handled (or the thread woke late)
+    /// isn't skipped when playing continues from here.
     fn position(&self) -> Option<u64> {
         let n = self.now.as_ref()?;
         Some(match (n.paused, n.ending) {
             (Some(p), _) => p,
             (None, Some(_)) => n.song.duration_us,
-            (None, None) => song_time(n.start, self.speed()).min(n.song.duration_us),
+            (None, None) => {
+                let next = n.song.messages.get(n.cursor).map_or(u64::MAX, |m| m.at_us);
+                song_time(n.start, self.speed())
+                    .min(next)
+                    .min(n.song.duration_us)
+            }
         })
     }
 
