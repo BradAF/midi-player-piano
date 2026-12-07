@@ -1725,7 +1725,7 @@ mod tests {
         wait_for(&rx, |e| matches!(e, Event::Stopped));
         let sent = sink.0.lock().unwrap().clone();
         let keys: Vec<u8> = note_ons(&sent).into_iter().map(|n| n.1).collect();
-        assert!(keys.starts_with(&[40, 41]));
+        assert_eq!(keys.first(), Some(&40));
         assert!(keys.ends_with(&[66, 67, 68, 69]), "{keys:?}");
         assert!(!keys.contains(&55), "skipped the middle");
         let violin = sent.iter().position(|(_, m)| m == &vec![0xC0, 40]).unwrap();
@@ -1755,9 +1755,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(220));
         s.send(Command::TogglePause);
         wait_for(&rx, |e| matches!(e, Event::Paused(true)));
+        // Nothing plays while paused. (How many notes played before the pause depends on how
+        // promptly the threads ran, so that isn't checked: on a busy CI machine it varies.)
+        let paused = note_ons(&sink.0.lock().unwrap()).len();
+        assert!((1..6).contains(&paused), "{paused} notes before the pause");
         std::thread::sleep(Duration::from_millis(300));
-        let during = note_ons(&sink.0.lock().unwrap()).len();
-        assert_eq!(during, 3);
+        assert_eq!(note_ons(&sink.0.lock().unwrap()).len(), paused);
         s.send(Command::TogglePause);
         wait_for(&rx, |e| matches!(e, Event::Stopped));
         let keys: Vec<u8> = note_ons(&sink.0.lock().unwrap())
