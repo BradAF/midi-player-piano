@@ -1,0 +1,51 @@
+# cargo-deny: checks dependencies for security advisories, licences that aren't compatible with
+# GPL-3.0-or-later, and crates from unknown sources. Run locally with `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+# Fail on vulnerabilities and unmaintained crates reported to the RustSec database.
+version = 2
+ignore = [
+    # quick-xml 0.38, used by `plist` inside Tauri to read the app's own property lists
+    # (trusted files built with it, never input from outside). The fixed quick-xml needs a
+    # new `plist`; remove these once `cargo update` brings one (accepted 2026-12-05).
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml via Tauri's plist: only reads the app's own files; waiting for a plist release" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml via Tauri's plist: only reads the app's own files; waiting for a plist release" },
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "GPL-3.0-or-later",
+    # Used by the app's web view (cssparser, selectors and friends, via Tauri). MPL-2.0 is
+    # compatible with the GPL (its section 3.3), unless a file says "Incompatible With
+    # Secondary Licenses", which none of these do.
+    "MPL-2.0",
+    # The built-in synth (oxisynth, a port of FluidSynth, with its reverb and chorus). The
+    # LGPL 2.1 lets its code be used under the GPL (its section 3), so it fits this
+    # GPL-3.0-or-later program.
+    "LGPL-2.1",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

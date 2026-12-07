@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/mpp-core", "crates/mpp-cli", "crates/mpp-gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/BradAF/midi-player-piano"
+rust-version = "1.96"

@@ -1,0 +1,30 @@
+# Merges Dependabot's patch and minor updates once every required check has passed. Major
+# updates, and anything not from Dependabot, are left for a person.
+#
+# Needs, in the repository's settings: "Allow auto-merge" (General), and branch protection on
+# `main` requiring the CI checks to pass. Without the protection there's nothing to wait for,
+# so this workflow does nothing.
+
+name: Dependabot merge
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository_owner == github.event.pull_request.head.repo.owner.login
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a # v2
+      - name: Merge when CI passes
+        if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR"

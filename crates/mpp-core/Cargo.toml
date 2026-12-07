@@ -1,0 +1,19 @@
+[package]
+name = "mpp-core"
+description = "Core library for MIDI Player Piano: playback, playlists, recording, MusicXML and sheet-music recognition"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+cpal = "0.18.2"
+midir = "0.11.2"
+midly = "0.5.3"
+roxmltree = "0.21.2"
+serde_json = "1"
+oxisynth = { version = "0.1.0", features = ["sf3"] }
+sha2 = "0.11.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MIDI Player Piano</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="now">
+      <div id="title" class="title">Nothing playing</div>
+      <div id="subtitle" class="subtitle">Drop MIDI files, folders or playlists here</div>
+    </div>
+    <div class="transport">
+      <button id="prev" title="Previous (restarts the song after 3 seconds)">⏮</button>
+      <button id="pause" class="big" title="Play / pause">▶</button>
+      <button id="next" title="Next">⏭</button>
+      <button id="panic" title="Silence stuck notes">!</button>
+    </div>
+    <div class="seek">
+      <span id="pos">0:00</span>
+      <input id="seekbar" type="range" min="0" max="1" value="0" step="100">
+      <span id="dur">0:00</span>
+    </div>
+  </header>
+
+  <nav class="modes">
+    <div class="segmented" id="style">
+      <button data-v="written" title="The file as it is">As written</button>
+      <button data-v="pianist" title="Everything on the piano, played like a pianist">Pianist</button>
+      <button data-v="live" title="Each part played like live musicians in a hall">Live</button>
+    </div>
+    <div class="segmented" id="arrangement">
+      <button data-v="none">No arrangement</button>
+      <button data-v="relax" title="Softer, slower, warmer">Relax</button>
+      <button data-v="lofi" title="Lo-fi beats">Lo-fi</button>
+    </div>
+    <button id="perf-open" title="Strength, takes and performance rules">Performance…</button>
+    <span class="hint" id="mode-hint" title="">Switches mid-song, from the same beat</span>
+    <label class="toggle" title="Bring every song to the same loudness, so a playlist doesn't jump between quiet and loud songs"><input type="checkbox" id="normalize"> Even loudness</label>
+    <label class="toggle"><input type="checkbox" id="repeat"> Repeat</label>
+    <label class="toggle"><input type="checkbox" id="random"> Random play</label>
+  </nav>
+
+  <main>
+    <section class="playlist">
+      <div class="bar">
+        <h2>Playlist</h2>
+        <button id="add" title="Add songs or playlists">Add files…</button>
+        <button id="add-folder" title="Add every song in a folder and its subfolders">Add folder…</button>
+        <button id="open" title="Replace the list with a playlist (M3U or CSV)">Open playlist…</button>
+        <button id="scan" title="Turn sheet music (a PDF, photos, or MusicXML) into a MIDI file">Sheet music → MIDI…</button>
+        <button id="save" title="Save the list as an M3U playlist">Save…</button>
+        <button id="shuffle" title="Shuffle the list once">Shuffle</button>
+        <button id="clear">Clear</button>
+      </div>
+      <ol id="items"></ol>
+      <div id="empty" class="empty">Drag songs, folders or playlists here.</div>
+    </section>
+
+    <section class="center">
+      <div class="tabs" id="tabs">
+        <button data-tab="channels" class="on">Channels</button>
+        <button data-tab="piano">Piano</button>
+        <button data-tab="orchestra">Orchestra</button>
+        <button data-tab="levels">Levels</button>
+        <button data-tab="details">Details</button>
+        <span class="hint" id="viz-hint">The picture follows the mode until you pick one</span>
+      </div>
+      <div class="tab on" id="tab-channels">
+        <table id="channels">
+          <thead><tr><th title="Untick to leave a channel out">Plays</th><th>Ch</th><th>Instrument</th><th title="Volume, 0–127">Level</th><th title="L100 hard left, C the middle, R100 hard right">Pan</th><th title="0–127">Reverb</th><th title="0–127">Chorus</th><th>Section</th><th>Notes</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="note">Click an instrument for the list, or type a name (<i>violin</i>), a General
+          MIDI number (<i>41</i>), one of your config's names, or a keyboard's own voice in any
+          notation (<i>0/112/1</i>, <i>0-112-1</i>, <i>bank 0/112 program 1</i>), then Enter. It
+          plays from the next note. Level, reverb and chorus go from 0 to 127; pan from L100
+          (left) through C to R100 (right), or 0–127. Grey numbers are what plays without a
+          setting. Untick <i>Plays</i> to leave a channel out of this song (and of a saved file). ↺ goes back to the song's own instrument and mix. In the Orchestra, drag a
+          player to move it.</p>
+        <div class="row">
+          <button id="save-midi" title="The song as it plays now (mode, instruments and mix), as a standard MIDI file">Save as MIDI…</button>
+          <button id="sheet" title="Write channels of this song as sheet music, for the instruments you choose">Sheet music…</button>
+          <button id="mix-reset" title="Every channel's level, pan, reverb and chorus back to the song's own">Song's own mix</button>
+        </div>
+      </div>
+      <div class="tab viz" id="tab-piano"><canvas id="piano-canvas"></canvas></div>
+      <div class="tab viz" id="tab-orchestra"><canvas id="orchestra-canvas"></canvas></div>
+      <div class="tab viz" id="tab-levels"><canvas id="levels-canvas"></canvas></div>
+      <div class="tab" id="tab-details"><ul id="info"></ul></div>
+    </section>
+
+    <section class="outputs">
+      <h2>Plays to</h2>
+      <ul id="outputs"></ul>
+      <h2>Records from</h2>
+      <ul id="inputs" class="muted"></ul>
+      <p class="note">Switching outputs carries on from the same place. A keyboard switched on
+        appears here by itself.</p>
+      <h2>About</h2>
+      <div class="about">
+        <div>MIDI Player Piano <span id="version"></span></div>
+        <div class="row"><button id="updates-check">Check for updates</button></div>
+        <label class="check"><input type="checkbox" id="updates-startup"> Check when the app starts</label>
+        <p class="note" id="updates-result"></p>
+        <p class="note">Settings file: <span id="config-path" class="path"></span></p>
+      </div>
+    </section>
+  </main>
+
+  <div id="perf" class="drawer" hidden>
+    <div class="drawer-head"><h2>Performance</h2><button class="close" data-close="perf">×</button></div>
+    <p class="note">For <b>Pianist</b> and <b>Live</b>. Changes play from the same beat.</p>
+    <h3>Strength</h3>
+    <div class="segmented" id="strength">
+      <button data-v="gentle" title="0.6">Gentle</button>
+      <button data-v="normal" title="1">Normal</button>
+      <button data-v="strong" title="1.5">Strong</button>
+    </div>
+    <h3>Take</h3>
+    <div class="row">
+      <input id="take" type="number" min="0" step="1" value="0" class="small">
+      <button id="take-new" title="Another take: different in its small details">Another take</button>
+    </div>
+    <p class="note">Each take is a different performance of the same music; 0 is the first.</p>
+    <h3>Arrangement</h3>
+    <label class="check"><input type="checkbox" id="keep-octave"> Keep the song's octave (Relax and Lo-fi)</label>
+    <h3>Rules <span class="note" id="rules-for"></span></h3>
+    <div id="rules"></div>
+    <div class="row"><button id="rules-reset">Back to the defaults</button></div>
+    <p class="note" id="rules-config"></p>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="dialog" id="convert-dialog" hidden>
+      <div class="drawer-head"><h2>Sheet music → MIDI</h2><button class="close" data-close="modal">×</button></div>
+      <ul id="convert-files" class="files"></ul>
+      <label class="field">Instrument <input id="convert-instrument" placeholder="the score's own"></label>
+      <div id="convert-engines" class="note"></div>
+      <div id="convert-progress" class="progress" hidden></div>
+      <ul id="convert-result" class="summary"></ul>
+      <div class="row end">
+        <button id="convert-go" class="primary">Convert</button>
+        <button id="convert-play" hidden>Play it</button>
+      </div>
+    </div>
+    <div class="dialog wide" id="sheet-dialog" hidden>
+      <div class="drawer-head"><h2>Sheet music: <span id="sheet-title"></span></h2><button class="close" data-close="modal">×</button></div>
+      <p class="note">Choose the channels to write and, for each, the instrument to write it for.
+        Each instrument's rules apply: its range, clef and written pitch, and one line for
+        instruments that play one note at a time (the melody from a chord). From the song as
+        written, before any mode.</p>
+      <table id="sheet-channels">
+        <thead><tr><th></th><th>Ch</th><th>In the song</th><th>Write for</th><th>Notes</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="row wrap">
+        <label class="field">Transpose <input id="sheet-transpose" type="number" value="0" min="-48" max="48" class="small"> semitones</label>
+        <label class="field">Shortest note
+          <select id="sheet-grid"><option value="8">8th</option><option value="16" selected>16th</option><option value="32">32nd</option></select></label>
+        <label class="field">Time signature <input id="sheet-time" placeholder="from the file" class="small"></label>
+        <label class="field">As
+          <select id="sheet-format"><option value="musicxml">MusicXML</option><option value="pdf">PDF</option></select></label>
+      </div>
+      <p class="note" id="sheet-pdf-note"></p>
+      <div id="sheet-progress" class="progress" hidden></div>
+      <ul id="sheet-result" class="summary"></ul>
+      <div class="row end"><button id="sheet-go" class="primary">Save sheet music…</button></div>
+    </div>
+  </div>
+
+  <div id="update-banner" class="banner" hidden>
+    <span id="update-text"></span>
+    <button id="update-open" class="primary">Download page</button>
+    <button class="close" id="update-dismiss" title="Not now">×</button>
+  </div>
+
+  <div id="drop" class="drop">Drop to add to the playlist</div>
+  <div id="toast" class="toast"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

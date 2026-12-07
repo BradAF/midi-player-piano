@@ -1,0 +1,312 @@
+# Releases for macOS, Windows and Linux. For a pushed version tag (v1.2.3) it makes one draft
+# GitHub release holding:
+#   - the app's installers: macOS .dmg (Apple silicon and Intel in one), Windows .msi and
+#     setup .exe, Linux .deb, .rpm and .AppImage;
+#   - the `mpp` command: mpp-macos.zip (both kinds of Mac), mpp-windows-x64.zip,
+#     mpp-linux-x64.tar.gz;
+#   - SHA256SUMS.txt, a checksum for each file.
+# A maintainer checks the draft and publishes it. Started by hand instead (Actions → Release →
+# Run workflow), it builds everything and keeps it with the run, without a release.
+#
+# Signing: the keys live only in this repository's "release" environment (Settings →
+# Environments), never in the code. This workflow runs only for a pushed version tag or a
+# maintainer starting it, never for pull requests, so code from a fork can't reach them. Give
+# the environment required reviewers so only maintainers can let it run. Without the keys it
+# still builds, unsigned. See docs/RELEASING.md.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # A release only for a version tag.
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        # Reuses the draft if the workflow runs again for the same tag.
+        run: |
+          id=$(gh api "repos/$REPO/releases" --paginate \
+                 --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
+          if [ -z "$id" ]; then
+            id=$(gh api "repos/$REPO/releases" -X POST -f tag_name="$TAG" \
+                   -f name="MIDI Player Piano $TAG" -F draft=true \
+                   -f body="Installers and the \`mpp\` command for macOS, Windows and Linux. SHA256SUMS.txt has a checksum for each file." \
+                   --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  app:
+    name: App (${{ matrix.name }})
+    needs: draft
+    # Runs without a draft too, when started by hand.
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    environment: release
+    permissions:
+      contents: write # to upload to the draft release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin
+          - name: Windows
+            os: windows-latest
+            args: ""
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      # Third-party actions are pinned to exact commits: this job can see the signing keys.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install ALSA and web view headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwebkit2gtk-4.1-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - name: Install the Tauri command
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Signing keys (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        # Passed on only when set: Tauri signs (and notarizes) when they're present.
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "::warning::No Apple signing keys: the macOS app will be unsigned."
+            exit 0
+          fi
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+                   APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] && echo "$v=${!v}" >> "$GITHUB_ENV"
+          done
+
+      - name: Signing keys (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        # The certificate (a base64 .pfx) goes into the runner's store; Tauri signs with it by
+        # its thumbprint.
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Output "::warning::No Windows signing certificate: the installers will be unsigned."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $pfx
+          $config = @{ bundle = @{ windows = @{ certificateThumbprint = $cert.Thumbprint } } } | ConvertTo-Json -Depth 4
+          $file = Join-Path $env:RUNNER_TEMP "signing.json"
+          Set-Content -Path $file -Value $config
+          "SIGNING_ARGS=--config $file" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: crates/mpp-gui
+          tauriScript: cargo tauri
+          args: ${{ matrix.args }} ${{ env.SIGNING_ARGS }}
+          releaseId: ${{ needs.draft.outputs.id }}
+
+      # Kept with the run as well (the only copy for runs started by hand).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-${{ matrix.name }}
+          path: |
+            target/release/bundle/
+            target/universal-apple-darwin/release/bundle/
+          if-no-files-found: error
+
+  cli:
+    name: mpp command (${{ matrix.name }})
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    environment: release
+    permissions:
+      contents: write # to upload to the draft release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            file: mpp-macos.zip
+          - name: Windows
+            os: windows-latest
+            file: mpp-windows-x64.zip
+          - name: Linux
+            os: ubuntu-22.04 # an older glibc, so it runs on older distributions too
+            file: mpp-linux-x64.tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install ALSA headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+
+      - name: Build (macOS, both kinds of Mac in one file)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked -p mpp-cli --target aarch64-apple-darwin
+          cargo build --release --locked -p mpp-cli --target x86_64-apple-darwin
+          mkdir -p out
+          lipo -create -output out/mpp \
+            target/aarch64-apple-darwin/release/mpp target/x86_64-apple-darwin/release/mpp
+      - name: Build (Windows, Linux)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          cargo build --release --locked -p mpp-cli
+          mkdir -p out
+          cp target/release/mpp* out/ 2>/dev/null || true
+          rm -f out/*.d out/*.pdb
+
+      - name: Sign and notarize (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        # A keychain for this run only, holding the certificate; then sign with the hardened
+        # runtime and have Apple notarize it (a bare program can't be stapled; Gatekeeper
+        # checks the notarization online).
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "::warning::No Apple signing keys: mpp for macOS will be unsigned."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          pass=$(openssl rand -hex 16)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
+          # Add it to the search list, keeping the others (one word each: no spaces in them).
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" out/mpp
+          ditto -c -k out/mpp "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          security delete-keychain "$keychain"
+
+      - name: Sign (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Output "::warning::No Windows signing certificate: mpp.exe will be unsigned."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName | Select-Object -Last 1
+          & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd sha256 `
+            /tr http://timestamp.digicert.com /td sha256 out\mpp.exe
+          $code = $LASTEXITCODE
+          Remove-Item $pfx
+          exit $code
+
+      - name: Package
+        shell: bash
+        run: |
+          cp README.md LICENSE out/
+          cd out
+          case "${{ matrix.file }}" in
+            *.zip) if [ "$RUNNER_OS" = Windows ]; then 7z a "../${{ matrix.file }}" . >/dev/null
+                   else zip -q -r "../${{ matrix.file }}" .; fi ;;
+            *.tar.gz) tar czf "../${{ matrix.file }}" . ;;
+          esac
+
+      - name: Upload to the draft release
+        if: env.TAG != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" "${{ matrix.file }}" --clobber --repo "${{ github.repository }}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cli-${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+
+  checksums:
+    name: Checksums
+    needs: [draft, app, cli]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir assets && cd assets
+          gh release download "$TAG" --repo "$REPO" --skip-existing
+          rm -f SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber --repo "$REPO"

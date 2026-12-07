@@ -1,0 +1,26 @@
+# Dependabot proposes dependency updates as pull requests, which CI tests like any other.
+# Patch and minor updates are merged by themselves once CI passes (dependabot-merge.yml); major
+# ones wait for a person. An update needing a newer Rust than `rust-version` fails CI's
+# "Minimum Rust" job, so it can't merge until the minimum is raised (see README, CI).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    groups:
+      # One pull request for everything semver-compatible; each major update on its own.
+      cargo-compatible:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies]
+    groups:
+      actions:
+        patterns: ["*"]

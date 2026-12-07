@@ -1,0 +1,86 @@
+# Tests, lints and builds on macOS, Windows and Linux for every pull request and push to main.
+# Uses no secrets, so pull requests from forks are safe to run.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install ALSA and web view headers (Linux)
+        if: runner.os == 'Linux'
+        # ALSA for MIDI and the built-in synth; WebKitGTK and friends for the app (Tauri).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwebkit2gtk-4.1-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Lints
+        run: cargo clippy --all-targets
+      - name: Tests
+        run: cargo test --all-targets
+      - name: Build
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mpp-${{ runner.os }}
+          path: |
+            target/release/mpp
+            target/release/mpp.exe
+            target/release/mpp-app
+            target/release/mpp-app.exe
+          if-no-files-found: error
+
+  minimum-rust:
+    # The oldest Rust `rust-version` in Cargo.toml promises; the policy is a release about six
+    # months old. Raise both together.
+    name: Minimum Rust (1.96)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - name: Install ALSA and web view headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwebkit2gtk-4.1-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Build everything with it
+        run: cargo check --workspace --all-targets --locked
+
+  dependencies:
+    name: Dependencies (licences, advisories)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
