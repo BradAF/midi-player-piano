@@ -21,6 +21,11 @@ updates:
       interval: weekly
       day: monday
     labels: [dependencies]
+    ignore:
+      # Its tags name Rust toolchains (`@stable`, `@1.96` for the minimum-Rust check), not
+      # versions of the action, so "updating" `@1.96` to `@1.120` would change what's tested.
+      # The minimum is raised by hand (README, CI); release.yml's pinned commit with it.
+      - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:
         patterns: ["*"]

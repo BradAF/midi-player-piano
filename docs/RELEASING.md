@@ -128,7 +128,13 @@ repository's settings:
 2. Branches → protect `main` and **require the CI checks** ("Test (…)", "Minimum Rust (1.96)",
    "Dependencies (licences, advisories)") to pass.
 
-Without the protection, nothing is waited for, so nothing is merged automatically.
+Without the protection, GitHub's auto-merge has nothing to wait for and would merge at once,
+before CI has run, so the workflow checks first and leaves the update for a person (a notice on
+its run says so).
+
+**`dtolnay/rust-toolchain` is ignored by Dependabot:** its tags are Rust versions (`@stable`,
+`@1.96` for the minimum-Rust job), not versions of the action, so Dependabot would "update"
+`@1.96` to the newest Rust and quietly change what the minimum-Rust check tests.
 
 **An update needing a newer Rust** fails the minimum-Rust check and stays open. The policy is a
 minimum about six months old: raise `rust-version` in `Cargo.toml` and the CI job together.

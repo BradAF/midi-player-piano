@@ -1,9 +1,10 @@
 # Merges Dependabot's patch and minor updates once every required check has passed. Major
 # updates, and anything not from Dependabot, are left for a person.
 #
-# Needs, in the repository's settings: "Allow auto-merge" (General), and branch protection on
-# `main` requiring the CI checks to pass. Without the protection there's nothing to wait for,
-# so this workflow does nothing.
+# Needs, in the repository's settings: "Allow auto-merge" (General), and branch protection (or
+# a ruleset) on `main` requiring the CI checks to pass. GitHub's auto-merge waits only for
+# required checks; with none it merges at once, before CI has run. So this workflow first
+# checks that `main` requires some, and otherwise leaves the update for a person.
 
 name: Dependabot merge
 
@@ -22,8 +23,23 @@ jobs:
     steps:
       - id: meta
         uses: dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a # v2
+      - name: Check that main requires the CI checks
+        id: guard
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          classic=$(gh api "repos/$REPO/branches/main" \
+            --jq '(.protection.required_status_checks.contexts // []) + (.protection.required_status_checks.checks // []) | length' || echo 0)
+          rulesets=$(gh api "repos/$REPO/rules/branches/main" \
+            --jq '[.[] | select(.type == "required_status_checks")] | length' || echo 0)
+          if [ "${classic:-0}" -gt 0 ] || [ "${rulesets:-0}" -gt 0 ]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main doesn't require the CI checks, so auto-merge wouldn't wait for them. Leaving this update for a person (docs/RELEASING.md, Dependency updates)."
+          fi
       - name: Merge when CI passes
-        if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'
+        if: steps.guard.outputs.required == 'true' && (steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.html_url }}
