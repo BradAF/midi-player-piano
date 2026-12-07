@@ -193,7 +193,9 @@ mpp convert song.mid --live -o "song (live).mid"                  # save the per
   - **Dynamics:** the melody is brought out above the accompaniment, downbeats are accented,
     and phrases swell toward their high points and relax at their ends.
   - **Touch:** the melody sounds a hair before its chord, wide held chords are rolled, and
-    notes join legato.
+    notes join legato. A chord is rolled only when one part writes it wide (four or more
+    notes, an octave or more, held a beat): when the whole band hits a chord together, it
+    stays a block.
   - **Pedal:** the sustain pedal is changed with the harmony.
   - **No pitch bend:** a piano's keys can't bend a note, so the file's pitch bend and vibrato
     (the modulation wheel) are removed (`no-bend`). A bend on a piano part often stands in for a glissando, which a pianist
@@ -310,6 +312,11 @@ mpp play ~/Music --live --rules pianist:research,live:+weight   # per style, see
 `pianist:` changes apply to the piano solos it plays as a pianist, and `live:` changes to
 ensembles. A change without a prefix applies to both. Throughout `mpp`, `:` says who a change
 is for and `=` says how much, so both can appear together: `live:roll=1.5`.
+
+**Rules that replace another:** `phrase-arch` replaces `phrase-breath`, `runner-ritard`
+replaces `final-ritard`, `touch-timing` replaces `melody-lead`, and `stage` replaces `seating`.
+With both of a pair switched on, the replacing rule wins, whatever order they're given in, and
+the rules line says so ("phrase-breath stays off: phrase-arch replaces it").
 
 **Research rules** are off unless you switch them on, except `skyline` and `weight`, which are
 on by default with `--pianist`. Those two describe what a pianist's hands do, so they belong to
@@ -928,7 +935,7 @@ mpp-app
   (**Another take** plays the same music a little differently), keeping the song's octave with
   Relax and Lo-fi, and each performance rule on or off (as `--pianist=strong --take 2 --rules
   -pedal` does). Changes play from the same beat. Your config file's `[defaults] rules` apply
-  first.
+  first. A rule kept off by one that replaces it is greyed out, with a note saying which.
 - **Plays to:** every MIDI output, plus the built-in synth. A keyboard switched on appears
   within a second, and clicking another output carries on from the same place. The keyboard
   you're playing to is reconnected by itself when it's switched back on or plugged back in,

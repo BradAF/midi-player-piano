@@ -144,7 +144,7 @@ pub const RULES: &[RuleInfo] = &[
     },
     RuleInfo {
         name: "roll",
-        about: "wide, held piano chords rolled from the bottom up",
+        about: "wide, held piano chords rolled from the bottom up (judged per part: a chord the whole band hits together stays a block)",
         default_on: true,
         pianist_default: true,
         style: "both",
@@ -560,9 +560,10 @@ pub fn on_by_default(rule: &RuleInfo, style: Style) -> bool {
 
 impl Rules {
     /// The rules in effect for `style`: its defaults with these changes applied (later changes
-    /// win; changes for another style are ignored).
+    /// win; changes for another style are ignored). A rule that replaces another always wins:
+    /// with both on, the one it replaces is off, whichever order they were asked for in.
     pub fn resolve(&self, style: Style) -> Resolved {
-        Resolved {
+        let mut resolved = Resolved {
             amounts: RULES
                 .iter()
                 .map(|r| {
@@ -578,7 +579,33 @@ impl Rules {
                     )
                 })
                 .collect(),
+        };
+        for r in RULES {
+            if let Some(replaced) = r.replaces
+                && resolved.on(r.name)
+                && let Some(x) = resolved.amounts.iter_mut().find(|(n, _)| *n == replaced)
+            {
+                x.1 = 0.0;
+            }
         }
+        resolved
+    }
+
+    /// Rules asked for that stay off because a rule replacing them is on, as (the rule on, the
+    /// rule it replaces): e.g. `+phrase-breath,+phrase-arch` gives ("phrase-arch",
+    /// "phrase-breath").
+    pub fn conflicts(&self, style: Style) -> Vec<(&'static str, &'static str)> {
+        let resolved = self.resolve(style);
+        RULES
+            .iter()
+            .filter_map(|r| Some((r.name, r.replaces?)))
+            .filter(|(by, replaced)| {
+                resolved.on(by)
+                    && self.overrides.iter().any(|(n, a, scope)| {
+                        n == replaced && *a > 0.0 && scope.is_none_or(|sc| sc == style)
+                    })
+            })
+            .collect()
     }
 
     fn set(&mut self, name: &str, amount: f64, scope: Option<Style>) -> Result<()> {
@@ -1957,21 +1984,48 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
         };
         let mut by_key = g.clone();
         by_key.sort_by_key(|&i| notes[i].key);
-        let span = notes[*by_key.last().unwrap()].key - notes[by_key[0]].key;
-        let longest = g
-            .iter()
-            .map(|&i| notes[i].end - notes[i].start)
-            .max()
-            .unwrap_or(0);
         let mut offset: HashMap<usize, f64> = HashMap::new();
+        // The parts whose own chord here is wide (an octave or more, four notes or more) and
+        // held: a pianist rolls a chord like that from the bottom up. Each part's chord is
+        // judged on its own, because the pianist plays every part: a hit the whole band
+        // strikes together is a block, however wide it is all together.
+        let mut rolls: Vec<Vec<usize>> = Vec::new();
+        if f == Family::Keyboard && rules.on("roll") {
+            let mut parts: Vec<u8> = by_key.iter().map(|&i| notes[i].ch).collect();
+            parts.sort_unstable();
+            parts.dedup();
+            for ch in parts {
+                let part: Vec<usize> = by_key
+                    .iter()
+                    .copied()
+                    .filter(|&i| notes[i].ch == ch)
+                    .collect();
+                let span = notes[*part.last().unwrap()].key - notes[part[0]].key;
+                let held = part.iter().any(|&i| notes[i].end - notes[i].start >= beat);
+                if part.len() >= 4 && span >= 12 && held {
+                    rolls.push(part);
+                }
+            }
+        }
         match f {
-            Family::Keyboard
-                if rules.on("roll") && g.len() >= 4 && span >= 12 && longest >= beat =>
-            {
-                // Roll a wide, held chord from the bottom up.
-                rolled += 1;
-                for (idx, &i) in by_key.iter().enumerate() {
-                    offset.insert(i, idx as f64 * 14.0 * s * amt("roll"));
+            Family::Keyboard if !rolls.is_empty() => {
+                rolled += rolls.len();
+                for part in &rolls {
+                    for (idx, &i) in part.iter().enumerate() {
+                        offset.insert(i, idx as f64 * 14.0 * s * amt("roll"));
+                    }
+                }
+                // The rest of the chord as usual: the melody slightly ahead.
+                let top = melody_of(g);
+                for &i in g {
+                    if let std::collections::hash_map::Entry::Vacant(e) = offset.entry(i) {
+                        let lead = rules.on("melody-lead") && g.len() >= 2 && i != top;
+                        e.insert(if lead {
+                            18.0 * s * amt("melody-lead")
+                        } else {
+                            0.0
+                        });
+                    }
                 }
             }
             Family::Keyboard if rules.on("touch-timing") && g.len() >= 2 => {
@@ -3168,7 +3222,8 @@ mod tests {
         );
     }
 
-    /// (Pianist updated deliberately when skyline and weight became its defaults.)
+    /// (Pianist updated deliberately when skyline and weight became its defaults, and when
+    /// rolled chords became judged per part, 2026-12-07.)
     /// The default performances are frozen: changing what --pianist or --live do by default
     /// must be a deliberate decision (update these fingerprints only then).
     #[test]
@@ -3184,7 +3239,12 @@ mod tests {
             .unwrap()
             .smf)
         };
-        assert_eq!(format!("{:016x}", fp(Style::Pianist)), "a7c85bc4b0a14d6f");
+        eprintln!(
+            "FP pianist {:016x} live {:016x}",
+            fp(Style::Pianist),
+            fp(Style::Live)
+        );
+        assert_eq!(format!("{:016x}", fp(Style::Pianist)), "ab6cc513049c4a7e");
         assert_eq!(format!("{:016x}", fp(Style::Live)), "7b3eb46f0a36fad2");
     }
 
@@ -3375,6 +3435,20 @@ mod tests {
             assert!(research.on(n), "{n}");
         }
         assert!(!research.on("final-ritard") && !research.on("melody-lead"));
+        // Both of a pair asked for: the replacing rule wins in either order, and says so.
+        for spec in ["+phrase-arch,+phrase-breath", "+phrase-breath,+phrase-arch"] {
+            let both = Rules::parse(spec).unwrap();
+            let r = both.resolve(Style::Pianist);
+            assert!(r.on("phrase-arch") && !r.on("phrase-breath"), "{spec}");
+            assert_eq!(
+                both.conflicts(Style::Pianist),
+                [("phrase-arch", "phrase-breath")]
+            );
+        }
+        assert!(
+            parsed.conflicts(Style::Pianist).is_empty(),
+            "nothing asked for twice"
+        );
         assert!(Rules::parse("kazoo").is_err());
         assert!(Rules::parse("roll=9").is_err());
         assert_eq!(Rules::default().describe_changes(Style::Pianist), None);

@@ -446,12 +446,19 @@ fn get_rules(app: State<App>, style: String) -> Res<serde_json::Value> {
             _ => true,
         })
         .map(|r| {
+            // A rule switched on that replaces this one keeps it off.
+            let replaced_by = RULES
+                .iter()
+                .find(|x| x.replaces == Some(r.name) && now.on(x.name))
+                .map(|x| x.name);
             json!({
                 "name": r.name,
                 "about": r.about,
                 "research": !r.default_on,
                 "default": base.on(r.name),
                 "on": now.on(r.name),
+                "replaces": r.replaces,
+                "replacedBy": replaced_by,
             })
         })
         .collect();
@@ -1316,6 +1323,31 @@ mod tests {
             (pedal["default"].clone(), pedal["on"].clone()),
             (json!(true), json!(false))
         );
+        // A rule kept off by one that replaces it says which, so the window can grey it out.
+        h.call(
+            "set_performance",
+            json!({"strength": "strong", "take": 2, "rules": "-pedal,+phrase-arch", "keepOctave": false}),
+        )
+        .unwrap();
+        let rules = h.call("get_rules", json!({"style": "pianist"})).unwrap();
+        let find = |n: &str| {
+            rules["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == n)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(find("phrase-breath")["replacedBy"], "phrase-arch");
+        assert_eq!(find("phrase-breath")["on"], false);
+        assert_eq!(find("phrase-arch")["replaces"], "phrase-breath");
+        assert!(find("pedal")["replacedBy"].is_null());
+        h.call(
+            "set_performance",
+            json!({"strength": "strong", "take": 2, "rules": "-pedal", "keepOctave": false}),
+        )
+        .unwrap();
         assert!(
             h.call(
                 "set_performance",

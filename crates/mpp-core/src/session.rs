@@ -1349,17 +1349,27 @@ mod tests {
         );
         let notes = note_ons(&sink.0.lock().unwrap());
         assert_eq!(notes.iter().map(|n| n.1).collect::<Vec<_>>(), [40, 41, 40]);
-        let beat = notes[1].0 - notes[0].0;
-        assert!(
-            beat >= Duration::from_millis(95) && beat <= Duration::from_millis(115),
-            "beat took {beat:?}"
-        );
+        about(notes[1].0 - notes[0].0, 100, "a beat");
         // Still alive after the end: playing again works.
         s.send(Command::Play(2));
         wait_for(&rx, |e| matches!(e, Event::Stopped));
         assert_eq!(note_ons(&sink.0.lock().unwrap()).len(), 4);
         s.stop();
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Checks that `took` is about `ms` milliseconds: within a few ms here, more loosely on
+    /// shared CI machines (GitHub sets `CI`), where a thread can wake 70 ms late.
+    fn about(took: Duration, ms: u64, what: &str) {
+        let (early, late) = if std::env::var_os("CI").is_some() {
+            (40, 80)
+        } else {
+            (5, 15)
+        };
+        assert!(
+            took >= Duration::from_millis(ms - early) && took <= Duration::from_millis(ms + late),
+            "{what} took {took:?}, expected about {ms} ms"
+        );
     }
 
     #[test]
@@ -1388,10 +1398,11 @@ mod tests {
         let keys: Vec<u8> = notes.iter().map(|n| n.1).collect();
         // Every beat once, in order: nothing repeated or skipped at the switch.
         assert_eq!(keys, (40..52).collect::<Vec<u8>>());
-        let last = notes[11].0 - notes[10].0;
-        assert!(
-            last >= Duration::from_millis(190) && last <= Duration::from_millis(215),
-            "after the switch a beat took {last:?}"
+        // The last four beats, all after the switch, averaged (one late note moves two gaps).
+        about(
+            (notes[11].0 - notes[7].0) / 4,
+            200,
+            "after the switch, a beat",
         );
         drop(s);
         let _ = std::fs::remove_dir_all(&d);

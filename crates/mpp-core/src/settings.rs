@@ -93,10 +93,16 @@ impl Settings {
     /// "+hand-balance, +ostinato (config file); -pedal (--rules)".
     pub fn describe_rules(&self, config: &Config, style: Style) -> Result<Option<String>> {
         let mut parts = Vec::new();
-        for (source, spec) in self.rule_sources(config) {
+        let sources = self.rule_sources(config);
+        for (source, spec) in &sources {
             if let Some(c) = Rules::parse(spec)?.describe_changes(style) {
                 parts.push(format!("{c} ({source})"));
             }
+        }
+        // Rules asked for that a replacing rule keeps off.
+        let all: Vec<&str> = sources.iter().map(|(_, r)| *r).collect();
+        for (by, replaced) in Rules::parse(&all.join(","))?.conflicts(style) {
+            parts.push(format!("{replaced} stays off: {by} replaces it"));
         }
         Ok((!parts.is_empty()).then(|| parts.join("; ")))
     }

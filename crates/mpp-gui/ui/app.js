@@ -593,7 +593,6 @@ function renderPerformance() {
 
 async function renderRules() {
   const box = $("rules");
-  box.innerHTML = "";
   if (st.style === "written") {
     $("rules-for").textContent = "";
     box.innerHTML = `<p class="note">Rules shape Pianist and Live. Choose one of them to change its rules.</p>`;
@@ -602,24 +601,45 @@ async function renderRules() {
   }
   // The rules of the style being heard: a piano piece in Live is played with Pianist's.
   const style = playedAs();
+  const r = await call("get_rules", { style });
   $("rules-for").textContent =
     style === st.style ? `(${style === "live" ? "Live" : "Pianist"})` : "(Pianist: this piece is for piano alone)";
-  const r = await call("get_rules", { style });
   $("rules-config").textContent = r.config ? `Your config file's rules apply first: ${r.config}` : "";
-  for (const rule of r.rules) {
+  // Build the new list before swapping it in, so the panel never empties and keeps its place.
+  const focused = document.activeElement?.dataset?.name;
+  const rows = r.rules.map((rule) => {
     const row = document.createElement("label");
-    row.className = "rule" + (rule.on !== rule.default ? " changed" : "");
-    const box2 = Object.assign(document.createElement("input"), { type: "checkbox", checked: rule.on });
-    box2.dataset.name = rule.name;
-    box2.dataset.default = rule.default;
-    box2.onchange = applyPerformance;
+    row.className = "rule" + (rule.on !== rule.default ? " changed" : "") + (rule.replacedBy ? " replaced" : "");
+    const check = Object.assign(document.createElement("input"), {
+      type: "checkbox",
+      checked: rule.on,
+      disabled: !!rule.replacedBy,
+    });
+    check.dataset.name = rule.name;
+    check.dataset.default = rule.default;
+    // Kept off by another rule: not a change of its own.
+    if (rule.replacedBy) check.dataset.replaced = "true";
+    check.onchange = applyPerformance;
     const name = document.createElement("b");
     name.textContent = rule.name + (rule.research ? " · research" : "");
     const about = document.createElement("small");
-    about.textContent = rule.about;
-    row.append(box2, name, about);
-    box.append(row);
-  }
+    about.textContent = rule.about + (rule.replaces ? ` Replaces ${rule.replaces}.` : "");
+    row.append(check, name, about);
+    if (rule.replacedBy) {
+      const why = document.createElement("i");
+      why.className = "why";
+      why.textContent = `Off while ${rule.replacedBy} is on, which replaces it. Switch ${rule.replacedBy} off to use this one.`;
+      row.append(why);
+    }
+    return row;
+  });
+  // Keep the drawer and the page where they were.
+  const drawer = box.closest(".drawer");
+  const [inDrawer, inPage] = [drawer?.scrollTop ?? 0, document.scrollingElement.scrollTop];
+  box.replaceChildren(...rows);
+  if (drawer) drawer.scrollTop = inDrawer;
+  document.scrollingElement.scrollTop = inPage;
+  if (focused) box.querySelector(`input[data-name="${focused}"]`)?.focus({ preventScroll: true });
 }
 
 /// The rule boxes as changes from the defaults: "+phrase-arch,-pedal". Rules of the other
@@ -628,6 +648,7 @@ function rulesText() {
   const changes = new Map();
   for (const part of (st.rules || "").split(",").filter(Boolean)) changes.set(part.replace(/^[+-]/, ""), part);
   for (const b of $("rules").querySelectorAll("input[type=checkbox]")) {
+    if (b.dataset.replaced) continue;
     const def = b.dataset.default === "true";
     if (b.checked === def) changes.delete(b.dataset.name);
     else changes.set(b.dataset.name, `${b.checked ? "+" : "-"}${b.dataset.name}`);

@@ -186,7 +186,13 @@ code.
 - **Registry:** every habit is a named rule in `RULES`, with an amount from 0 (off) to 3.
 - **Research rules:** off by default; some replace a default rule (`phrase-arch` replaces
   `phrase-breath`, `runner-ritard` replaces `final-ritard`, `touch-timing` replaces
-  `melody-lead`).
+  `melody-lead`, `stage` replaces `seating`). `resolve` enforces it: with both on, the
+  replaced rule is off, in either order. `Rules::conflicts` lists pairs the user asked for
+  both of, for the rules line and the app (`get_rules` gives each rule's `replacedBy`).
+- **Rolled chords are judged per part.** A pianist plays every part as one player, so a chord
+  group can hold several parts' notes; `roll` looks at each part's own notes in the group
+  (four or more, an octave or more, held a beat) and rolls only those. A band hit stays a
+  block.
 - **Frozen defaults:** `defaults_are_frozen` holds a fingerprint of the default output. Rules
   are written so that with defaults the computation, including the order in which random
   numbers are drawn, is unchanged.

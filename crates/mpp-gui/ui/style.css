@@ -120,6 +120,8 @@ h3 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 14px 0 6px;
 #rules .rule b { font-weight: 600; }
 #rules .rule small { grid-column: 2; color: var(--muted); }
 #rules .rule.changed b { color: var(--accent); }
+#rules .rule.replaced b, #rules .rule.replaced small { color: var(--muted); opacity: 0.6; }
+#rules .rule .why { grid-column: 2; color: var(--muted); font-size: 0.85em; }
 
 .modal { position: fixed; inset: 0; z-index: 40; background: rgba(10,10,15,.6); display: grid; place-items: center; }
 .modal[hidden], .dialog[hidden], .drawer[hidden] { display: none; }

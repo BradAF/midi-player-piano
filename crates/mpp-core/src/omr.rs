@@ -500,12 +500,11 @@ mod tests {
         assert!("tesseract".parse::<Engine>().is_err());
     }
 
+    // A shell script stands in for homr, so this runs where shell scripts do.
+    #[cfg(unix)]
     #[test]
     fn fake_engine_end_to_end() {
         // A stand-in "homr" that writes a MusicXML file next to the image, as homr does.
-        if cfg!(windows) {
-            return;
-        }
         let dir = std::env::temp_dir().join(format!("mpp-omr-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
