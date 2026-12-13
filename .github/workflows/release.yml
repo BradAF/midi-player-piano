@@ -102,22 +102,29 @@ jobs:
       - name: Signing keys (macOS)
         if: runner.os == 'macOS'
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        # Passed on only when set: Tauri signs (and notarizes) when they're present.
+          CERT: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        # Handed to Tauri under its own names: it signs with the certificate (finding the
+        # identity in it) and notarizes with the App Store Connect API key.
         run: |
-          if [ -z "$APPLE_CERTIFICATE" ]; then
+          if [ -z "$CERT" ]; then
             echo "::warning::No Apple signing keys: the macOS app will be unsigned."
             exit 0
           fi
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
-                   APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            [ -n "${!v}" ] && echo "$v=${!v}" >> "$GITHUB_ENV"
+          for v in CERT_PASSWORD ASC_KEY_P8 ASC_KEY_ID ASC_ISSUER_ID; do
+            [ -n "${!v}" ] || { echo "::error::The secret for $v is missing (docs/RELEASING.md)."; exit 1; }
           done
+          echo "$ASC_KEY_P8" | base64 --decode > "$RUNNER_TEMP/asc-key.p8"
+          {
+            echo "APPLE_CERTIFICATE=$CERT"
+            echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PASSWORD"
+            echo "APPLE_API_KEY=$ASC_KEY_ID"
+            echo "APPLE_API_ISSUER=$ASC_ISSUER_ID"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/asc-key.p8"
+          } >> "$GITHUB_ENV"
 
       - name: Signing keys (Windows)
         if: runner.os == 'Windows'
@@ -215,36 +222,45 @@ jobs:
       - name: Sign and notarize (macOS)
         if: runner.os == 'macOS'
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CERT: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         # A keychain for this run only, holding the certificate; then sign with the hardened
         # runtime and have Apple notarize it (a bare program can't be stapled; Gatekeeper
         # checks the notarization online).
         run: |
-          if [ -z "$APPLE_CERTIFICATE" ]; then
+          if [ -z "$CERT" ]; then
             echo "::warning::No Apple signing keys: mpp for macOS will be unsigned."
             exit 0
           fi
+          for v in CERT_PASSWORD TEAM_ID ASC_KEY_P8 ASC_KEY_ID ASC_ISSUER_ID; do
+            [ -n "${!v}" ] || { echo "::error::The secret for $v is missing (docs/RELEASING.md)."; exit 1; }
+          done
           keychain="$RUNNER_TEMP/signing.keychain-db"
           pass=$(openssl rand -hex 16)
-          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$ASC_KEY_P8" | base64 --decode > "$RUNNER_TEMP/asc-key.p8"
           security create-keychain -p "$pass" "$keychain"
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$pass" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
           # Add it to the search list, keeping the others (one word each: no spaces in them).
           # shellcheck disable=SC2046
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
-          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" out/mpp
+          # The certificate's Developer ID identity, which must be the team's.
+          identity=$(security find-identity -v -p codesigning "$keychain" \
+            | grep -o "\"Developer ID Application: .* ($TEAM_ID)\"" | head -1 | tr -d '"')
+          [ -n "$identity" ] || { echo "::error::The certificate isn't a Developer ID Application certificate for team $TEAM_ID."; exit 1; }
+          codesign --force --options runtime --timestamp --sign "$identity" out/mpp
           ditto -c -k out/mpp "$RUNNER_TEMP/notarize.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" \
-            --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --key "$RUNNER_TEMP/asc-key.p8" \
+            --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+          rm "$RUNNER_TEMP/asc-key.p8"
           security delete-keychain "$keychain"
 
       - name: Sign (Windows)
