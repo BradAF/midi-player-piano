@@ -1,7 +1,7 @@
 # Dependabot proposes dependency updates as pull requests, which CI tests like any other.
 # Patch and minor updates are merged by themselves once CI passes (dependabot-merge.yml); major
 # ones wait for a person. An update needing a newer Rust than `rust-version` fails CI's
-# "Minimum Rust" job, so it can't merge until the minimum is raised (see README, CI).
+# "Minimum Rust" job, so it can't merge until the minimum is raised (see CONTRIBUTING.md, CI).
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -24,7 +24,7 @@ updates:
     ignore:
       # Its tags name Rust toolchains (`@stable`, `@1.96` for the minimum-Rust check), not
       # versions of the action, so "updating" `@1.96` to `@1.120` would change what's tested.
-      # The minimum is raised by hand (README, CI); release.yml's pinned commit with it.
+      # The minimum is raised by hand (CONTRIBUTING.md, CI); release.yml's pinned commit with it.
       - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:

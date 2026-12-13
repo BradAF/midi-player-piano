@@ -13,7 +13,7 @@
 //! Loudness is estimated from the notes: General MIDI's recommended curves make a note's level
 //! 40·log10(velocity/127) dB, and volume (CC 7) and expression (CC 11) the same, so the estimate
 //! works in decibels as hearing does. It can't know that one of a keyboard's voices is simply
-//! louder than another; that needs the audio (see docs/TODO.md).
+//! louder than another; that needs the audio.
 
 use anyhow::{Result, anyhow, bail};
 use midly::num::{u4, u7, u14, u15, u24, u28};

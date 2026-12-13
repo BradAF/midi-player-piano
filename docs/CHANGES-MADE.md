@@ -15,7 +15,7 @@ made:**. This page says exactly what each line does, with its numbers.
 - **Times** are milliseconds, converted to the song's tempo at that moment.
 - **Strength:** the values here are at normal strength (1.0, a plain `--pianist` or `--live`).
   `gentle` multiplies most of them by 0.6 and `strong` by 1.5. Values that strength doesn't
-  scale are marked "always". See the README's [Strength](../README.md#strength) table.
+  scale are marked "always". See the user guide's [Strength](GUIDE.md#strength) table.
 - **Rules:** the name in `code` is the rule that does it. Switch it off with
   `--rules -name`, scale it with `--rules name=0.5`, and list them all with `mpp rules`.
   Rules marked *research* are off unless switched on (except `skyline` and `weight`, which
@@ -168,7 +168,7 @@ single notes of a beat or longer). Only on channels whose file doesn't already s
 |---|---|
 | `As written (assessment only, nothing changed): …` | What the file already does (loudness levels, pedal, timing on the grid). Nothing is changed; it decides which rules add variation. |
 | `Your voice (config): Acoustic Grand Piano → bank 0/112 program 1 on channel 2` | A `[substitute]` from your config file, applied only when playing to the keyboard. |
-| `Your voice (config): Flute → bank 0/114 program 74 on channel 4 (a solo line: …)` | A `[solo]` voice from your config file: the channel plays one note at a time, isn't doubled by another channel on the same instrument, and has held notes (see the README's config section). Applied only when playing to the keyboard. |
+| `Your voice (config): Flute → bank 0/114 program 74 on channel 4 (a solo line: …)` | A `[solo]` voice from your config file: the channel plays one note at a time, isn't doubled by another channel on the same instrument, and has held notes (see the user guide's config section). Applied only when playing to the keyboard. |
 | `Your voice (config): slurs on channel 4: 12 notes joined to the one before struck at 64% …` | On a `[solo]` part: each note that starts where the one before ends (or while it still sounds) is struck at 64% of its loudness, but not below pianissimo (33) unless it was already softer. This softens the solo voice's attack; the first note after a rest or a breath keeps it. Applied only when playing to the keyboard. |
 | `Solo voice when playing (config [solo]): …` | `mpp info` only: the part would get a `[solo]` voice when played, with its joined notes slurred. |
 | `Reverb: 0 on channel 2` | The reverb each channel starts with, after all changes. |
