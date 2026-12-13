@@ -17,6 +17,8 @@ and Linux and puts it in one **draft** GitHub release:
 
 ## Making a release
 
+The whole path, with the checks before it: [WORKFLOW.md](WORKFLOW.md).
+
 1. Set the version in `Cargo.toml` (`[workspace.package] version`) and
    `crates/mpp-gui/tauri.conf.json` (`version`).
 2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
@@ -40,7 +42,8 @@ and replaces the files.
   run pull requests) uses no secrets.
 - **Who can let it run:** in the environment's settings:
   - add **Required reviewers** (the maintainers), so each run waits for one of them to approve;
-  - under **Deployment branches and tags**, allow only tags matching `v*`.
+  - under **Deployment branches and tags**, choose "Selected branches and tags" and allow the
+    branch `main` (for runs started by hand) and tags matching `v*`.
 - **Pinned actions:** the third-party actions in the workflow are pinned to exact commits,
   because the job can see the keys. To update one, change the commit and its `# v…` comment
   together.
@@ -56,27 +59,48 @@ The same keys sign the app and the `mpp` command.
 
 **What you need:** an Apple Developer Program membership.
 
+These are the same six secrets, with the same values, as
+[Legacy MIDI](https://github.com/BradAF/legacy-midi)'s; one certificate and one API key serve
+both.
+
 Steps:
-1. In Xcode or at developer.apple.com, create a **Developer ID Application** certificate.
-2. Export it from Keychain Access as a `.p12` file, with a password.
-3. Turn the file into one line of base64 text: `base64 -i cert.p12 | pbcopy`.
+1. **The certificate.** At developer.apple.com → Certificates, create a **Developer ID
+   Application** certificate (only the Account Holder can). Export it from Keychain Access
+   (My Certificates, with its private key) as a `.p12` file with a password.
+2. **The API key**, which notarizes. In App Store Connect → Users and Access → Integrations →
+   App Store Connect API, create a key with the **Admin** role (Legacy MIDI needs Admin; one
+   key serves both). Download the `.p8` (only once), and note its Key ID and the Issuer ID.
+3. Turn each file into one line of base64 text: `base64 -i file | pbcopy`.
+
+**The quickest way to set them:** Legacy MIDI's
+[`scripts/set-signing-secrets.sh`](https://github.com/BradAF/legacy-midi/blob/main/scripts/set-signing-secrets.sh)
+sets all six in both repositories from the two files, checking them with Apple first; see
+[its notes](https://github.com/BradAF/legacy-midi/blob/main/docs/RELEASING.md#setting-the-secrets-with-the-script).
+By hand, add them under Settings → Environments → `release` → Environment secrets:
 
 | Secret | What it is |
 |---|---|
-| `APPLE_CERTIFICATE` | The `.p12` as base64 (step 3) |
-| `APPLE_CERTIFICATE_PASSWORD` | The `.p12`'s password |
-| `APPLE_SIGNING_IDENTITY` | The certificate's name, e.g. `Developer ID Application: Your Name (TEAMID)` |
-| `APPLE_ID` | The Apple ID email that notarizes |
-| `APPLE_PASSWORD` | An **app-specific password** for that Apple ID (appleid.apple.com → Sign-In and Security) |
+| `DEVELOPER_ID_CERTIFICATE_P12` | The `.p12` as base64 |
+| `DEVELOPER_ID_CERTIFICATE_PASSWORD` | The `.p12`'s password |
 | `APPLE_TEAM_ID` | The 10-character team ID |
+| `ASC_KEY_P8` | The API key's `.p8` as base64 |
+| `ASC_KEY_ID` | The API key's Key ID |
+| `ASC_ISSUER_ID` | The Issuer ID, on the same Team Keys page, above the list of keys |
 
 **With these:**
-- **The app:** Tauri signs it, sends it to Apple to notarize and staples the ticket.
-- **`mpp`:** the workflow signs it the same way (hardened runtime, timestamped) and has it
-  notarized. A bare program can't carry the ticket, so macOS checks the notarization online
-  the first time it runs.
+- **The app:** Tauri signs it with the certificate (finding the identity in it), sends it to
+  Apple to notarize with the API key, and staples the ticket.
+- **`mpp`:** the workflow signs it the same way (hardened runtime, timestamped) with the
+  certificate's identity for `APPLE_TEAM_ID`, and has it notarized. A bare program can't carry
+  the ticket, so macOS checks the notarization online the first time it runs.
 
 Notarized programs open without the warning.
+
+**Why an API key and not an Apple ID password:** an app-specific password signs in as your
+Apple ID, which also opens its iCloud mail, contacts and calendars; an API key reaches only
+App Store Connect, and can be revoked there on its own. **The certificate expires yearly**
+(Developer ID certificates from Apple's G2 authority last about 13 months): make a new one,
+then replace `DEVELOPER_ID_CERTIFICATE_P12` and its password in both repositories.
 
 ### Windows
 
@@ -110,7 +134,10 @@ cargo tauri build                 # this system's installers, in target/release/
 
 On macOS, `cargo tauri build --target universal-apple-darwin` makes one app for both kinds of Mac.
 It needs both targets installed first: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
-Local builds are unsigned unless the `APPLE_*` variables above are set in the shell.
+Local builds are unsigned unless Tauri is told what to sign with, in the shell:
+`APPLE_SIGNING_IDENTITY="Developer ID Application"` (found in your keychain), and for
+notarizing `APPLE_API_KEY` (the Key ID), `APPLE_API_ISSUER` and `APPLE_API_KEY_PATH` (the `.p8`).
+The workflow sets these from the secrets.
 
 ## Dependency updates
 

@@ -936,10 +936,20 @@ mpp-app
   Relax and Lo-fi, and each performance rule on or off (as `--pianist=strong --take 2 --rules
   -pedal` does). Changes play from the same beat. Your config file's `[defaults] rules` apply
   first. A rule kept off by one that replaces it is greyed out, with a note saying which.
-- **Plays to:** every MIDI output, plus the built-in synth. A keyboard switched on appears
+- **Plays to:** (in the side panel, with Records from and About; **›** folds the panel to a
+  strip showing the output's name, **‹** or a click on the strip opens it again, and the app
+  remembers which) every MIDI output, plus the built-in synth. A keyboard switched on appears
   within a second, and clicking another output carries on from the same place. The keyboard
   you're playing to is reconnected by itself when it's switched back on or plugged back in,
   and when the computer wakes from sleep.
+- **Media keys and Now Playing:** the play/pause, next and previous keys work while the app
+  plays, even when its window isn't in front: a Mac's keyboard, keyboards and macro pads that
+  send media keys, headphone buttons. Play/pause with nothing playing starts the list, as the
+  window's play button does. The song shows as playing where the system shows it: on macOS,
+  Now Playing in Control Center (and in the menu bar, if **System Settings → Control Center →
+  Now Playing** is set to show there), with play/pause, next, previous and the time; on
+  Windows, the media overlay; on Linux, the desktop's media controls (MPRIS). If another app
+  (Music, a browser) played more recently, the keys go to it until this one plays again.
 - **Channels:** each channel's instrument, shown with its number ("Flute (74)", "piano
   (0/112/1)"), changeable while it plays:
   - **Choosing:** click the box for every General MIDI instrument by family, with your
@@ -994,16 +1004,15 @@ mpp-app
   to move it: its pan and reverb follow, and its level drops a little further back (6 dB from
   front to back). A song that pans nothing has everyone in the middle; **Levels** shows how loud each part of the range
   is, drums included. They follow what's playing, so a change of mode or instrument shows at
-  once. Until you click one, the picture follows the mode: Piano for Pianist and for piano
-  music, Levels for Lo-fi and for bands, Orchestra when strings, woodwinds or brass play.
-  Choosing a mode again lets it follow again. They're drawn from the notes as sent. With the
+  once. The tab you choose stays chosen, through new songs and modes and the next time the app
+  opens; nothing switches it by itself. They're drawn from the notes as sent. With the
   built-in synth, **Levels** measures the sound itself; with a keyboard (whose sound the
   computer never hears) it's estimated from the notes. It says which.
 - **About:** the version, **Check for updates**, and **Check when the app starts** (saved in
   the settings file as `[updates] check_on_startup`). A newer version shows a notice with a
   button that opens its download page. Only the update address is asked, for its latest
-  version. Until the project's releases are published there's no built-in address, so the
-  check needs `[updates] url` in the settings file.
+  version: this project's latest published release on GitHub, or `[updates] url` in the
+  settings file.
 - **Installers** for macOS, Windows and Linux are built by the Release workflow, signed when the
   keys are set up; see [docs/RELEASING.md](docs/RELEASING.md).
 
@@ -1021,6 +1030,8 @@ The window is plain HTML and JavaScript in `crates/mpp-gui/ui/`, with no build s
 | `docs/` | [Questions and answers](docs/FAQ.md), [what "Changes made" means](docs/CHANGES-MADE.md), [design notes](docs/DESIGN.md), [to do](docs/TODO.md) |
 
 ## Development
+
+**Step by step, from a change to a release:** [docs/WORKFLOW.md](docs/WORKFLOW.md).
 
 ```sh
 cargo test             # unit tests, plus an end-to-end test through virtual MIDI ports (macOS, Linux)
