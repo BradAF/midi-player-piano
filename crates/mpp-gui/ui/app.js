@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The window: shows what the engine reports and sends it what's clicked. No music logic here.
 
-import { createViz, suitedPicture, channelColor } from "./viz.js";
+import { createViz, channelColor } from "./viz.js";
 import { picker, pickerBusy, voiceOptions } from "./picker.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -221,8 +221,6 @@ for (const group of ["style", "arrangement"]) {
     b.onclick = async () => {
       st[group] = b.dataset.v;
       st.kept_from = null;
-      picked = false;
-      $("viz-hint").style.visibility = "visible";
       renderModes();
       await call("set_mode", { style: st.style, arrangement: st.arrangement });
       if (st.arrangement === "none") st.keep_octave = false;
@@ -393,6 +391,21 @@ $("save-midi").onclick = async () => {
 
 // ---- Outputs ----
 
+// The side panel, folded or not (kept across restarts). Folded, it shows the output's name.
+function foldSide(folded) {
+  document.querySelector("main").classList.toggle("side-folded", folded);
+  $("side-toggle").textContent = folded ? "‹" : "›";
+  $("side-toggle").title = folded ? "Show outputs and About" : "Hide this panel";
+  try {
+    localStorage.setItem("sideFolded", folded ? "1" : "");
+  } catch {}
+}
+$("side-toggle").onclick = () => foldSide(!document.querySelector("main").classList.contains("side-folded"));
+$("side-closed").onclick = () => foldSide(false);
+try {
+  if (localStorage.getItem("sideFolded")) foldSide(true);
+} catch {}
+
 function renderOutputs() {
   const ul = $("outputs");
   ul.innerHTML = "";
@@ -415,6 +428,7 @@ function renderOutputs() {
   };
   for (const o of st.outputs) add(o, o, "MIDI", true);
   add("synth", "Built-in synth", st.synth ? `the computer's speakers, with ${st.synth}` : "needs a SoundFont: run `mpp soundfont install`", !!st.synth);
+  $("side-closed").textContent = `Plays to: ${st.output === "synth" ? "Built-in synth" : st.output}`;
   const ins = $("inputs");
   ins.innerHTML = "";
   for (const i of st.inputs) ins.append(Object.assign(document.createElement("li"), { textContent: i }));
@@ -423,29 +437,21 @@ function renderOutputs() {
 
 // ---- Tabs and details ----
 
-const PICTURES = ["piano", "orchestra", "levels"];
+// The tab stays as chosen, across songs, modes and restarts: nothing switches it by itself.
+const TABS = ["channels", "piano", "orchestra", "levels", "details"];
 let tab = "channels";
-// The picture follows the mode until one is clicked; choosing a mode lets it follow again.
-let picked = false;
 
 function showTab(name) {
   tab = name;
+  try {
+    localStorage.setItem("tab", name);
+  } catch {}
   wantLevels(name);
   for (const x of $("tabs").querySelectorAll("button")) x.classList.toggle("on", x.dataset.tab === name);
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("on", t.id === `tab-${name}`);
 }
 for (const b of $("tabs").querySelectorAll("button")) {
-  b.onclick = () => {
-    if (PICTURES.includes(b.dataset.tab)) picked = true;
-    showTab(b.dataset.tab);
-    $("viz-hint").style.visibility = picked ? "hidden" : "visible";
-  };
-}
-// On a new song or mode: the picture that suits it, unless one was picked or the channels or
-// details are being looked at.
-function followMode(first) {
-  if (picked || !st.view || (!first && !PICTURES.includes(tab))) return;
-  showTab(suitedPicture(st.style, st.arrangement, st.view));
+  b.onclick = () => showTab(b.dataset.tab);
 }
 
 const viz = createViz({
@@ -460,7 +466,6 @@ const viz = createViz({
   // A player dragged to a new place: its pan, reverb and level follow.
   onChannelMove: (changes) => setMix(changes).catch(() => {}),
 });
-let seenSong = false;
 
 function renderSong() {
   const view = st.view;
@@ -509,8 +514,6 @@ listen("session", ({ payload: e }) => {
       viz.song(e.view, true);
       renderModes();
       if (!$("perf").hidden) renderRules();
-      followMode(!seenSong);
-      seenSong = true;
       renderPlaylist();
       renderSong();
       renderPosition();
@@ -522,7 +525,6 @@ listen("session", ({ payload: e }) => {
       viz.song(e.view, false);
       renderModes();
       if (!$("perf").hidden) renderRules();
-      followMode(false);
       renderSong();
       break;
     case "position":
@@ -567,9 +569,13 @@ st = await call("get_state");
 duration = st.view?.duration ?? 0;
 viz.output(st.output);
 renderPerformance();
+// The tab chosen last time.
+try {
+  const saved = localStorage.getItem("tab");
+  if (TABS.includes(saved)) showTab(saved);
+} catch {}
 if (st.view) {
   viz.song(st.view, false);
-  seenSong = true;
   if (st.current !== null) viz.paused(false);
 }
 renderAll();

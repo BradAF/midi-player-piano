@@ -42,7 +42,18 @@ header { display: grid; grid-template-columns: 1fr auto 1fr; gap: 16px; align-it
 main { display: grid; grid-template-columns: 320px 1fr 250px; min-height: 0; }
 main > section { min-height: 0; overflow: auto; padding: 12px; }
 .playlist { border-right: 1px solid var(--line); display: flex; flex-direction: column; }
-.outputs { border-left: 1px solid var(--line); }
+.outputs { border-left: 1px solid var(--line); position: relative; }
+/* The side panel (outputs, inputs, About) folds to a strip, giving the middle more room. */
+.side-toggle { position: absolute; top: 8px; right: 8px; padding: 0 7px; font-size: 14px; line-height: 20px; }
+.side-closed { display: none; }
+main.side-folded { grid-template-columns: 320px 1fr 34px; }
+main.side-folded .outputs { padding: 8px 4px; overflow: hidden; }
+main.side-folded .side-body { display: none; }
+main.side-folded .side-toggle { position: static; display: block; margin: 0 auto 10px; }
+main.side-folded .side-closed {
+  display: block; writing-mode: vertical-rl; margin: 0 auto; color: var(--muted); font-size: 12px;
+  white-space: nowrap; cursor: pointer;
+}
 .bar { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .bar button { padding: 2px 8px; font-size: 12px; }
 

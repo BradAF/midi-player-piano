@@ -588,15 +588,3 @@ export function createViz({ piano, orchestra, levels, shown, onChannelClick, onC
     now: () => clock.now(),
   };
 }
-
-/// The picture that suits the mode: the piano for the pianist and for piano music, levels for
-/// lo-fi and for bands, the orchestra when there are orchestral sections.
-export function suitedPicture(style, arrangement, view) {
-  if (style === "pianist") return "piano";
-  if (arrangement === "lofi") return "levels";
-  const sections = new Set((view?.channels ?? []).map((c) => c.section));
-  const melodic = (view?.channels ?? []).filter((c) => c.channel !== DRUMS);
-  if (melodic.length && melodic.every((c) => c.section === "Keyboards")) return "piano";
-  const orchestral = ["Strings", "Woodwinds", "Brass"].filter((s) => sections.has(s)).length;
-  return orchestral >= 2 ? "orchestra" : "levels";
-}

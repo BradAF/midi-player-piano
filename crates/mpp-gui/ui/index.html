@@ -66,7 +66,6 @@
         <button data-tab="orchestra">Orchestra</button>
         <button data-tab="levels">Levels</button>
         <button data-tab="details">Details</button>
-        <span class="hint" id="viz-hint">The picture follows the mode until you pick one</span>
       </div>
       <div class="tab on" id="tab-channels">
         <table id="channels">
@@ -92,7 +91,10 @@
       <div class="tab" id="tab-details"><ul id="info"></ul></div>
     </section>
 
-    <section class="outputs">
+    <section class="outputs" id="side">
+      <button id="side-toggle" class="side-toggle" title="Hide this panel">›</button>
+      <div class="side-closed" id="side-closed"></div>
+      <div class="side-body">
       <h2>Plays to</h2>
       <ul id="outputs"></ul>
       <h2>Records from</h2>
@@ -106,6 +108,7 @@
         <label class="check"><input type="checkbox" id="updates-startup"> Check when the app starts</label>
         <p class="note" id="updates-result"></p>
         <p class="note">Settings file: <span id="config-path" class="path"></span></p>
+      </div>
       </div>
     </section>
   </main>

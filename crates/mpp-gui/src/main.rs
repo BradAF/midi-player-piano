@@ -26,6 +26,8 @@ use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
+mod media;
+
 /// The name the built-in synth goes by in the output list.
 const SYNTH: &str = "synth";
 
@@ -695,8 +697,16 @@ fn first_output(config: &Config, ports: &PortList) -> (String, Output, Option<Ta
 }
 
 /// Passes the engine's events to the window, keeping what a reloaded window needs.
-fn forward<R: Runtime>(app: AppHandle<R>, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Event>) {
+fn forward<R: Runtime>(
+    app: AppHandle<R>,
+    shared: Arc<Mutex<Shared>>,
+    rx: mpsc::Receiver<Event>,
+    media: Option<media::Media<R>>,
+) {
     for e in rx {
+        if let Some(m) = &media {
+            m.observe(&e);
+        }
         let msg = match e {
             Event::SongStarted {
                 index,
@@ -947,6 +957,8 @@ struct Start {
     ports: PortList,
     /// Watch for keyboards switched on and off.
     watch: bool,
+    /// Answer the system's media keys and show the song as Now Playing.
+    media: bool,
 }
 
 /// The app's commands and engine, on any Tauri runtime (the real one, or the tests' mock).
@@ -961,6 +973,7 @@ fn build<R: Runtime>(builder: tauri::Builder<R>, start: Start) -> tauri::Builder
                 tap,
                 ports: ports_now,
                 watch,
+                media,
             } = start;
             let handle = tauri_app.handle().clone();
             let shared = Arc::new(Mutex::new(Shared {
@@ -985,8 +998,10 @@ fn build<R: Runtime>(builder: tauri::Builder<R>, start: Start) -> tauri::Builder
                 tx,
             );
             {
+                let media =
+                    media.then(|| media::Media::start(&handle, shared.clone(), session.commands()));
                 let (h, s) = (handle.clone(), shared.clone());
-                std::thread::spawn(move || forward(h, s, rx));
+                std::thread::spawn(move || forward(h, s, rx, media));
             }
             let levels = Arc::new(AtomicBool::new(false));
             {
@@ -1081,6 +1096,7 @@ fn main() {
         tap,
         ports,
         watch: true,
+        media: true,
     };
     build(
         tauri::Builder::default()
@@ -1156,6 +1172,7 @@ mod tests {
                 tap: None,
                 ports: PortList::default(),
                 watch: false,
+                media: false,
             };
             let mut app = build(mock_builder(), start).build(context()).unwrap();
             let (tx, events) = mpsc::channel();
