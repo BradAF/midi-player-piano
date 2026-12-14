@@ -178,9 +178,16 @@ mpp convert song.mid --live -o "song (live).mid"                  # save the per
     (`weight`).
   - **Tempo:** each four-bar phrase breathes, and the piece slows at the end.
 - **`--live`:** live musicians.
-  - **Piano solos:** a piece for piano alone (up to four piano channels, nothing else, no
-    drums) is played by **one pianist**, exactly as with `--pianist`. Its hands are voiced
-    together.
+  - **Piano solos:** a piece for piano alone (at least 80% of its bars only pianos, on up to
+    four channels) is played by **one pianist**, exactly as with `--pianist`. Its hands are
+    voiced together. A short passage for other instruments or drums doesn't change that, and
+    a short piano passage doesn't make an ensemble piece a piano solo.
+  - **Instrument changes:** each note is played as the instrument its part has at that moment,
+    so a tuba part that turns to pizzicato strings for a few bars plucks those bars, and a
+    part that turns to piano is pedalled only while it's a piano. Judgements about the whole
+    piece (orchestra or band, seating) go by each part's main instrument, the one it plays
+    longest. Many files set every part to the piano before choosing the real instruments;
+    only the instrument a part actually plays counts.
   - **Everything else:** every part keeps its instrument and is played the way that instrument
     is played:
   - **Piano parts:** the pianist's habits, including pedalling. Pitch bend and vibrato (the

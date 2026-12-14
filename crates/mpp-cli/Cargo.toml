@@ -16,4 +16,4 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 ctrlc = "3.5.3"
-mpp-core = { version = "0.1.0", path = "../mpp-core" }
+mpp-core = { version = "0.1.1", path = "../mpp-core" }

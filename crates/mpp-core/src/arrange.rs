@@ -150,6 +150,8 @@ impl<'a> Model<'a> {
             note_track: [None; 16],
         };
         let mut time_sig = None;
+        // The instruments each channel plays (see gm::Voices).
+        let mut voices = crate::gm::Voices::<u8>::default();
         for (ti, track) in smf.tracks.iter().enumerate() {
             let mut out = Vec::new();
             let mut tick = 0u64;
@@ -184,7 +186,7 @@ impl<'a> Model<'a> {
                                 continue;
                             }
                             MidiMessage::ProgramChange { program } => {
-                                m.program[ch as usize].get_or_insert(program.as_int());
+                                voices.choose(ch, tick, program.as_int());
                             }
                             MidiMessage::PitchBend { .. } => m.has_pitch_bend[ch as usize] = true,
                             _ => {}
@@ -227,6 +229,10 @@ impl<'a> Model<'a> {
             }
             m.tracks.push(out);
         }
+        for n in &m.notes {
+            voices.note(n.ch, n.start, n.end);
+        }
+        m.program = std::array::from_fn(|c| voices.main(c as u8));
         m.tempo.sort_by_key(|t| t.0);
         if m.tempo.first().is_none_or(|t| t.0 > 0) {
             m.tempo.insert(0, (0, 500_000));

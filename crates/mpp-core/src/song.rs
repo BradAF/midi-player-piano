@@ -390,6 +390,10 @@ impl Song {
         };
         let mut seen_channels = [false; 16];
         let mut bank = [(0u8, 0u8); 16];
+        // The instruments each channel plays (see gm::Voices).
+        let mut voices = crate::gm::Voices::<(u8, (u8, u8))>::default();
+        let mut sounding: std::collections::HashMap<(u8, u8), Vec<u64>> =
+            std::collections::HashMap::new();
         // Quarter notes per tick; timecode files have no beats, so count half-seconds.
         let ppq = match smf.header.timing {
             Timing::Metrical(ppq) => Some(ppq.as_int().max(1) as f64),
@@ -407,12 +411,23 @@ impl Song {
                     let ch = channel.as_int();
                     let msg = encode(ch, message);
                     match message {
-                        MidiMessage::NoteOn { vel, .. } if vel.as_int() > 0 => {
+                        MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
                             info.notes += 1;
                             info.notes_per_channel[ch as usize] += 1;
+                            sounding
+                                .entry((ch, key.as_int()))
+                                .or_default()
+                                .push(ev.tick);
                             if !seen_channels[ch as usize] {
                                 seen_channels[ch as usize] = true;
                                 info.channels.push(ch);
+                            }
+                        }
+                        MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
+                            if let Some(starts) = sounding.get_mut(&(ch, key.as_int()))
+                                && !starts.is_empty()
+                            {
+                                voices.note(ch, starts.remove(0), ev.tick);
                             }
                         }
                         MidiMessage::Controller { controller, value }
@@ -424,11 +439,8 @@ impl Song {
                                 bank[ch as usize].1 = value.as_int();
                             }
                         }
-                        MidiMessage::ProgramChange { program }
-                            if !info.programs.iter().any(|(c, _)| *c == ch) =>
-                        {
-                            info.programs.push((ch, program.as_int()));
-                            info.banks[ch as usize] = bank[ch as usize];
+                        MidiMessage::ProgramChange { program } => {
+                            voices.choose(ch, ev.tick, (program.as_int(), bank[ch as usize]));
                         }
                         _ => {}
                     }
@@ -469,6 +481,17 @@ impl Song {
             }
         }
         info.channels.sort_unstable();
+        for ((ch, _), starts) in sounding {
+            for start in starts {
+                voices.note(ch, start, last_tick);
+            }
+        }
+        for ch in 0..16u8 {
+            if let Some((program, bank)) = voices.main(ch) {
+                info.programs.push((ch, program));
+                info.banks[ch as usize] = bank;
+            }
+        }
         info.expression = crate::perform::analyze(&smf);
         info.effects = crate::effects::describe_file(bytes);
         let duration_us = now_us.round() as u64;

@@ -158,6 +158,29 @@ jobs:
           args: ${{ matrix.args }} ${{ env.SIGNING_ARGS }}
           releaseId: ${{ needs.draft.outputs.id }}
 
+      # Tauri notarizes the app but not the disk image around it, and Gatekeeper checks the
+      # disk image first when a downloaded one is opened. So the .dmg is notarized and
+      # stapled too, and replaces the one Tauri uploaded.
+      - name: Notarize the disk image (macOS)
+        if: runner.os == 'macOS' && env.APPLE_API_KEY != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          dmgs=(target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          [ ${#dmgs[@]} -eq 1 ] || { echo "::error::Expected one .dmg, found ${#dmgs[@]}."; exit 1; }
+          dmg="${dmgs[0]}"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" --wait --timeout 30m
+          xcrun stapler staple "$dmg"
+          spctl -a -t open --context context:primary-signature -vv "$dmg"
+          if [ -n "$TAG" ]; then
+            # Under the name GitHub gave Tauri's upload (spaces become dots), to replace it.
+            name="${dmg##*/}"
+            cp "$dmg" "$RUNNER_TEMP/${name// /.}"
+            gh release upload "$TAG" "$RUNNER_TEMP/${name// /.}" --clobber --repo "${{ github.repository }}"
+          fi
+
       # Kept with the run as well (the only copy for runs started by hand).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

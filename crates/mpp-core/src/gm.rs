@@ -257,6 +257,82 @@ pub fn parse_note(s: &str) -> Result<u8, String> {
 /// General MIDI percussion channel (channel 10, 0-based 9).
 pub const DRUM_CHANNEL: u8 = 9;
 
+/// The instruments each channel plays. Files often reset every channel (usually to program 1,
+/// the piano) before choosing the real instruments, and some parts change instrument partway
+/// through (a tuba part turning to pizzicato strings for a few bars), so a channel's first
+/// program change isn't always what it plays.
+///
+/// [`Voices::at`] is the instrument a note is played on; [`Voices::main`] the one the channel
+/// plays most, by how long its notes sound, for judging the piece as a whole.
+///
+/// `T` is what's recorded with each choice: the program, or the program with its bank.
+pub struct Voices<T> {
+    choices: [Vec<(u64, T)>; 16],
+    notes: [Vec<(u64, u64)>; 16],
+}
+
+impl<T: Copy + PartialEq> Default for Voices<T> {
+    fn default() -> Self {
+        Voices {
+            choices: Default::default(),
+            notes: Default::default(),
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> Voices<T> {
+    /// An instrument chosen on a channel at a time (ticks or microseconds; any order).
+    pub fn choose(&mut self, channel: u8, at: u64, voice: T) {
+        self.choices[channel as usize & 15].push((at, voice));
+    }
+
+    /// A note sounding on a channel from `start` to `end`.
+    pub fn note(&mut self, channel: u8, start: u64, end: u64) {
+        self.notes[channel as usize & 15].push((start, end.max(start + 1)));
+    }
+
+    fn sorted(&self, c: usize) -> Vec<(u64, T)> {
+        let mut list = self.choices[c].clone();
+        list.sort_by_key(|(at, _)| *at); // stable: file order at equal times
+        list
+    }
+
+    /// The instrument in effect on a channel at a time: the last one chosen at or before it (of
+    /// several at the same time, the later in the file), or the first one chosen if none was yet.
+    pub fn at(&self, channel: u8, time: u64) -> Option<T> {
+        let list = self.sorted(channel as usize & 15);
+        let i = list.partition_point(|(at, _)| *at <= time);
+        list.get(i.saturating_sub(1)).map(|(_, v)| *v)
+    }
+
+    /// The instrument a channel plays most, by the total time its notes sound (of equal ones,
+    /// the one heard first). A channel without notes: the first one chosen.
+    pub fn main(&self, channel: u8) -> Option<T> {
+        let c = channel as usize & 15;
+        let list = self.sorted(c);
+        let mut notes = self.notes[c].clone();
+        notes.sort_unstable();
+        let mut totals: Vec<(T, u64)> = Vec::new();
+        for (start, end) in notes {
+            let i = list.partition_point(|(at, _)| *at <= start);
+            let Some(&(_, v)) = list.get(i.saturating_sub(1)) else {
+                continue;
+            };
+            match totals.iter_mut().find(|(t, _)| *t == v) {
+                Some(entry) => entry.1 += end - start,
+                None => totals.push((v, end - start)),
+            }
+        }
+        // max_by_key keeps the last of equals; reversed, the first heard.
+        totals
+            .iter()
+            .rev()
+            .max_by_key(|(_, d)| *d)
+            .map(|(v, _)| *v)
+            .or(list.first().map(|(_, v)| *v))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +367,53 @@ mod tests {
         assert!(lookup("kazoo").is_err());
         assert!(lookup("sax").is_ok());
         assert!(lookup("guitar (").is_err()); // ambiguous
+    }
+
+    #[test]
+    fn instruments_at_a_moment_and_for_the_whole_part() {
+        let mut v = Voices::default();
+        // Reset to the piano, then strings chosen before the first note; a few bars of
+        // trumpet in the middle.
+        v.choose(0, 0, 0u8);
+        v.choose(0, 200, 48);
+        v.choose(0, 9000, 56);
+        v.choose(0, 12000, 48);
+        v.note(0, 6000, 9000);
+        v.note(0, 9000, 10000);
+        v.note(0, 12000, 20000);
+        assert_eq!(v.at(0, 100), Some(0));
+        assert_eq!(v.at(0, 6000), Some(48));
+        assert_eq!(v.at(0, 9000), Some(56)); // chosen at the note's moment: counts
+        assert_eq!(v.at(0, 15000), Some(48));
+        assert_eq!(v.main(0), Some(48));
+        // Mostly trumpet by time, though it starts on strings.
+        v.choose(1, 0, 48);
+        v.choose(1, 1000, 56);
+        v.note(1, 0, 1000);
+        v.note(1, 1000, 9000);
+        assert_eq!(v.main(1), Some(56));
+        // Chosen only after the first note: that first choice for the earlier notes.
+        v.note(2, 0, 10);
+        v.choose(2, 50, 73);
+        assert_eq!(v.at(2, 0), Some(73));
+        assert_eq!(v.main(2), Some(73));
+        // Equal time on each: the one heard first.
+        v.choose(3, 0, 40);
+        v.choose(3, 100, 41);
+        v.note(3, 0, 100);
+        v.note(3, 100, 200);
+        assert_eq!(v.main(3), Some(40));
+        // No notes: the first choice. Nothing chosen: none.
+        v.choose(4, 10, 30);
+        v.choose(4, 20, 31);
+        assert_eq!(v.main(4), Some(30));
+        assert_eq!(v.main(5), None);
+        assert_eq!(v.at(5, 0), None);
+        // Several tracks: by time, not the order they were recorded in.
+        v.choose(6, 300, 60);
+        v.choose(6, 0, 0);
+        v.note(6, 400, 500);
+        assert_eq!(v.main(6), Some(60));
     }
 }
 

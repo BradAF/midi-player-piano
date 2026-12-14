@@ -31,7 +31,7 @@ made:**. This page says exactly what each line does, with its numbers.
 
 | Line | Meaning |
 |---|---|
-| `Players: one pianist (the piece is for piano alone)` | `--live` found a piano solo (up to four channels, all pianos, no drums) and played it as `--pianist` would. |
+| `Players: one pianist (the piece is for piano alone)` | `--live` found a piano solo (at least 80% of its bars only pianos, on up to four channels) and played it as `--pianist` would. |
 | `Players: bowed strings, keyboard, …` | `--live`: the instrument families found. Each family plays with its own habits, below. |
 
 ### Dynamics

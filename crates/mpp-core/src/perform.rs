@@ -1003,6 +1003,8 @@ struct Note {
     vel: u8,
     start: u64,
     end: u64,
+    /// The instrument it's played on: the channel's program when it starts.
+    prog: u8,
 }
 
 /// A small deterministic random generator (xorshift).
@@ -1178,7 +1180,8 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
     // Each channel's volume settings (controller 7), to tell a level set once from a part
     // whose loudness the file shapes over time.
     let mut volumes: [BTreeSet<u8>; 16] = Default::default();
-    let mut program: [Option<u8>; 16] = [None; 16];
+    // The instruments each channel plays (see gm::Voices).
+    let mut voices = gm::Voices::<u8>::default();
     let mut note_track: [Option<usize>; 16] = [None; 16];
     let mut track_names: Vec<(usize, String)> = Vec::new();
     for (ti, track) in smf.tracks.iter().enumerate() {
@@ -1210,6 +1213,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                                     vel,
                                     start,
                                     end: tick.max(start + 1),
+                                    prog: 0,
                                 });
                             }
                             continue;
@@ -1221,7 +1225,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                             }
                         }
                         MidiMessage::ProgramChange { program: p } => {
-                            program[ch as usize].get_or_insert(p.as_int());
+                            voices.choose(ch, tick, p.as_int());
                         }
                         _ => {}
                     }
@@ -1265,26 +1269,44 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                     vel,
                     start,
                     end: tick.max(start + 1),
+                    prog: 0,
                 });
             }
         }
         tracks.push(out);
     }
+    // Each note is played on the instrument its channel has when it starts; the piece as a
+    // whole is judged by each channel's main instrument, the one it plays longest.
+    for n in notes.iter_mut() {
+        voices.note(n.ch, n.start, n.end);
+        n.prog = voices.at(n.ch, n.start).unwrap_or(0);
+    }
+    let program: [Option<u8>; 16] = std::array::from_fn(|c| voices.main(c as u8));
     tempo.sort_by_key(|t| t.0);
     if tempo.first().is_none_or(|t| t.0 > 0) {
         tempo.insert(0, (0, 500_000));
     }
-    // Live mode plays a piece for piano alone (up to four piano channels, nothing else, no
-    // drums) as one pianist rather than one player per channel.
-    let pitched_channels: Vec<u8> = (0..16u8)
-        .filter(|&c| c != gm::DRUM_CHANNEL && note_track[c as usize].is_some())
-        .collect();
-    let solo_piano = !pitched_channels.is_empty()
-        && pitched_channels.len() <= 4
-        && note_track[gm::DRUM_CHANNEL as usize].is_none()
-        && pitched_channels
-            .iter()
-            .all(|&c| program[c as usize].unwrap_or(0) < 8);
+    // Live mode plays a piece for piano alone as one pianist rather than one player per
+    // channel: at least 80% of its bars (of those with notes) have only pianos playing, on up
+    // to four channels, so a short passage for other instruments, or drums, doesn't make it an
+    // ensemble piece, nor a short piano passage a piano piece.
+    let solo_piano = {
+        let (num, den) = time_sig.unwrap_or((4, 4));
+        let bar = (ppq * 4 * num / den).max(1);
+        let mut bars: BTreeMap<u64, bool> = BTreeMap::new(); // bar → only pianos
+        let mut piano_channels: BTreeSet<u8> = BTreeSet::new();
+        for n in &notes {
+            let piano = n.ch != gm::DRUM_CHANNEL && n.prog < 8;
+            *bars.entry(n.start / bar).or_insert(true) &= piano;
+        }
+        for n in &notes {
+            if bars[&(n.start / bar)] {
+                piano_channels.insert(n.ch);
+            }
+        }
+        let only_pianos = bars.values().filter(|&&p| p).count();
+        !bars.is_empty() && piano_channels.len() <= 4 && only_pianos * 5 >= bars.len() * 4
+    };
     let style = if options.style == Style::Live && solo_piano {
         Style::Pianist
     } else {
@@ -1323,15 +1345,25 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
             family(c, program[c as usize].unwrap_or(0))
         }
     });
+    // How a note is played: as its own instrument (a part that turns from tuba to pizzicato
+    // strings plays those bars plucked), or on the piano with the pianist. `fam` above is each
+    // channel's main family, for judgements about the whole piece.
+    // Whether a channel is a keyboard at a moment: the piano pedal and no-bend follow it.
+    let keys_at = |c: u8, tick: u64| -> bool {
+        c != gm::DRUM_CHANNEL
+            && (pianist || matches!(voices.at(c, tick), None | Some(0..=7 | 16..=20)))
+    };
+    let nfam = |n: &Note| -> Family {
+        if pianist && n.ch != gm::DRUM_CHANNEL {
+            Family::Keyboard
+        } else {
+            family(n.ch, n.prog)
+        }
+    };
     // No bend: keys can't bend, so pitch bend goes from keyboard parts (every part, with the
     // pianist).
     let mut unbent: Vec<u8> = Vec::new();
     if rules.on("no-bend") {
-        let keys = |c: u8| {
-            c != gm::DRUM_CHANNEL
-                && (fam[c as usize] == Family::Keyboard
-                    || matches!(program[c as usize], Some(16..=20)))
-        };
         for t in tracks.iter_mut() {
             t.retain(|e| {
                 let TrackEventKind::Midi { channel, message } = e.kind else {
@@ -1343,7 +1375,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                     MidiMessage::Controller { controller, .. } => controller.as_int() == 1,
                     _ => false,
                 };
-                if bends && keys(channel.as_int()) {
+                if bends && keys_at(channel.as_int(), e.tick) {
                     if !unbent.contains(&channel.as_int()) {
                         unbent.push(channel.as_int());
                     }
@@ -1523,11 +1555,10 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
         } else {
             0.0
         };
-        let driving =
-            |ch: u8| ch == gm::DRUM_CHANNEL || matches!(program[ch as usize], Some(24..=39));
+        let driving = |n: &Note| n.ch == gm::DRUM_CHANNEL || matches!(n.prog, 24..=39);
         let mut driven = 0usize;
         for (i, n) in notes.iter().enumerate() {
-            let lift = if drive > 0.0 && lift < 0.0 && driving(n.ch) {
+            let lift = if drive > 0.0 && lift < 0.0 && driving(n) {
                 driven += 1;
                 lift * (1.0 - drive)
             } else {
@@ -1547,7 +1578,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
             } else {
                 -3.0
             };
-            match fam[n.ch as usize] {
+            match nfam(n) {
                 Family::Bowed | Family::Wind | Family::Sustained => accent *= 0.5,
                 // Backbeat: snare on beats 2 and 4.
                 Family::Drums
@@ -1683,8 +1714,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
         }
         if !pianist && rules.on("balance") {
             for (i, n) in notes.iter().enumerate() {
-                let p = program[n.ch as usize].unwrap_or(0);
-                let adjust = match (fam[n.ch as usize], p) {
+                let adjust = match (nfam(n), n.prog) {
                     (Family::Drums, _) => -3.0,
                     (_, 56..=63) => -4.0,
                     (_, 64..=79) => 3.0,
@@ -1962,10 +1992,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                 let jump = (lo as i32 - plo as i32)
                     .abs()
                     .max((hi as i32 - phi as i32).abs());
-                let hands = matches!(
-                    fam[notes[g[0]].ch as usize],
-                    Family::Keyboard | Family::Plucked
-                );
+                let hands = matches!(nfam(&notes[g[0]]), Family::Keyboard | Family::Plucked);
                 if loud && jump > 12 && hands {
                     weight_delay[gi] = 15.0 * s * amt("weight");
                 }
@@ -1976,7 +2003,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
     let (mut rolled, mut strummed) = (0, 0);
     for (gi, g) in groups.iter().enumerate() {
         let t0 = notes[g[0]].start;
-        let f = fam[notes[g[0]].ch as usize];
+        let f = nfam(&notes[g[0]]);
         let jitter = if loosen_timing && rules.on("jitter") {
             rng.tri() * 8.0 * s * amt("jitter")
         } else {
@@ -2118,7 +2145,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
         .filter(|_| rules.on("legato") || rules.on("breaths"))
     {
         let n = &notes[i];
-        let f = fam[n.ch as usize];
+        let f = nfam(n);
         let overlap = match f {
             Family::Keyboard => 25.0,
             Family::Bowed => 40.0,
@@ -2150,7 +2177,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                 "each player slightly free".into()
             });
         }
-        if used.iter().any(|&c| fam[c as usize] == Family::Keyboard) {
+        if notes.iter().any(|n| nfam(n) == Family::Keyboard) {
             if rules.on("touch-timing") {
                 done.push("louder notes sound slightly sooner".into());
             } else if rules.on("melody-lead") {
@@ -2448,9 +2475,11 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
     // --- Swells and vibrato on long notes (live: strings and winds) ---
     if !pianist {
         let mut shaped = 0;
+        // Each note as its own instrument: a part's bowed or blown notes, not the bars where
+        // it changes to another instrument.
+        let swelling = |n: &Note| matches!(nfam(n), Family::Bowed | Family::Wind);
         for &c in &used {
-            let f = fam[c as usize];
-            if !matches!(f, Family::Bowed | Family::Wind) {
+            if !notes.iter().any(|n| n.ch == c && swelling(n)) {
                 continue;
             }
             let (do_expr, do_vib) = (
@@ -2463,13 +2492,14 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
             let mut idx: Vec<usize> = pitched
                 .iter()
                 .copied()
-                .filter(|&i| notes[i].ch == c)
+                .filter(|&i| notes[i].ch == c && swelling(&notes[i]))
                 .collect();
             idx.sort_by_key(|&i| new_start[i]);
             let mut level = 0u8;
-            let depth = ((if f == Family::Bowed { 40.0 } else { 25.0 }) * s * amt("vibrato"))
-                .clamp(0.0, 90.0) as u8;
             for &i in &idx {
+                let bowed = nfam(&notes[i]) == Family::Bowed;
+                let depth =
+                    ((if bowed { 40.0 } else { 25.0 }) * s * amt("vibrato")).clamp(0.0, 90.0) as u8;
                 let alone = groups[group_of[i]].len() == 1;
                 let long = notes[i].end - notes[i].start >= beat;
                 let (a, b) = (new_start[i], new_end[i]);
@@ -2538,10 +2568,15 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
     }
 
     // --- Pedal (piano parts) ---
+    // The channels that play the piano at some point; pedalled only while they do.
     let piano: Vec<u8> = used
         .iter()
         .copied()
-        .filter(|&c| fam[c as usize] == Family::Keyboard)
+        .filter(|&c| {
+            notes
+                .iter()
+                .any(|n| n.ch == c && nfam(n) == Family::Keyboard)
+        })
         .collect();
     if !piano.is_empty() && !keep_pedal && rules.on("pedal") {
         let mut pedal: Vec<(u64, u8)> = Vec::new();
@@ -2550,7 +2585,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
             .map(|g| {
                 g.iter()
                     .copied()
-                    .filter(|&i| piano.contains(&notes[i].ch))
+                    .filter(|&i| nfam(&notes[i]) == Family::Keyboard)
                     .collect::<Vec<_>>()
             })
             .filter(|g| !g.is_empty())
@@ -2604,8 +2639,17 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
             });
         }
         for &c in &piano {
+            // Up while the channel plays another instrument: let go as its first note starts.
             for &(t, v) in &pedal {
-                controls.push((c, t, 64, v));
+                controls.push((c, t, 64, if keys_at(c, t) { v } else { 0 }));
+            }
+            let mut was_keys = true;
+            for n in notes.iter().filter(|n| n.ch == c) {
+                let keys = nfam(n) == Family::Keyboard;
+                if was_keys && !keys {
+                    controls.push((c, n.start, 64, 0));
+                }
+                was_keys = keys;
             }
         }
         summary.push(format!(
@@ -2821,7 +2865,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
         );
     }
     if !pianist {
-        let mut fams: Vec<&str> = used.iter().map(|&c| fam[c as usize].label()).collect();
+        let mut fams: Vec<&str> = notes.iter().map(|n| nfam(n).label()).collect();
         fams.sort_unstable();
         fams.dedup();
         summary.insert(0, format!("Players: {}", fams.join(", ")));
@@ -3860,26 +3904,33 @@ mod tests {
         );
         assert!(p.controls.iter().all(|c| c.2 != 64), "no pedal");
         assert!(p.controls.iter().any(|c| c.2 == 91), "reverb kept");
-        // With another instrument, it's an ensemble.
-        let mut band = n.clone();
-        band.push((2, 0, 1900, 67, 100));
-        let t = crate::channels::ChannelMap::from_args(Some("1,2,3"), Some("keep,keep,violin"))
+        // With another instrument in more than a fifth of the bars, it's an ensemble; in only
+        // one bar of eight, still a piano piece.
+        let with_violin = |bars: u64| {
+            let mut band = n.clone();
+            for bar in 0..bars {
+                band.push((2, bar * 1920, 1900, 67, 100));
+            }
+            let t = crate::channels::ChannelMap::from_args(Some("1,2,3"), Some("keep,keep,violin"))
+                .unwrap()
+                .apply(&notes_file(&band))
+                .unwrap();
+            apply(
+                &t,
+                &PerformOptions {
+                    style: Style::Live,
+                    ..Default::default()
+                },
+            )
             .unwrap()
-            .apply(&notes_file(&band))
-            .unwrap();
-        let ens = apply(
-            &t,
-            &PerformOptions {
-                style: Style::Live,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        };
+        let ens = with_violin(2);
         assert!(
             ens.summary[0].starts_with("Players: bowed strings, piano"),
             "{:?}",
             ens.summary
         );
+        assert_eq!(with_violin(1).played_as, Style::Pianist);
     }
 
     #[test]
@@ -3899,6 +3950,98 @@ mod tests {
             "+weight, roll=1.5"
         );
         assert!(Rules::parse("organ:+weight").is_err());
+    }
+
+    #[test]
+    fn a_part_that_changes_instrument_plays_each_passage_as_its_instrument() {
+        // Strings on channel 1 for six bars, then piano for two; a trumpet throughout. Mostly
+        // an ensemble: live players, the piano bars pedalled, the string bars swelling.
+        let mut t = Track::default();
+        t.push(0, EventKind::tempo_bpm(120.0));
+        t.push(0, EventKind::Channel(vec![0xC0, 48])); // strings
+        t.push(0, EventKind::Channel(vec![0xC1, 56])); // trumpet
+        t.push(6 * 1920, EventKind::Channel(vec![0xC0, 0])); // piano
+        for bar in 0..8u64 {
+            let b = bar * 1920;
+            for (ch, key) in [(0u8, 55u8), (1, 67)] {
+                t.push(b, EventKind::Channel(vec![0x90 | ch, key, 90]));
+                t.push(b + 1800, EventKind::Channel(vec![0x80 | ch, key, 0]));
+            }
+        }
+        sort_track(&mut t, true);
+        let out = apply(&write(&[t], 480), &live()).unwrap();
+        assert_eq!(out.played_as, Style::Live);
+        let p = parse(&out.smf);
+        let piano_from = 6 * 4 * p.ppq;
+        let pedal = p.cc(0, 64);
+        assert!(
+            pedal.iter().any(|&(_, v)| v == 127),
+            "the piano bars are pedalled"
+        );
+        assert!(
+            pedal.iter().all(|&(at, v)| v == 0 || at >= piano_from),
+            "no pedal under the strings: {pedal:?}"
+        );
+        assert!(p.cc(1, 64).is_empty(), "the trumpet is never pedalled");
+        let swells = p.cc(0, 11);
+        assert!(
+            swells.iter().any(|&(at, v)| at < piano_from && v != 100),
+            "strings swell"
+        );
+        assert!(
+            swells.iter().all(|&(at, v)| at < piano_from || v == 100),
+            "the piano doesn't swell: {swells:?}"
+        );
+        assert!(out.summary[0].contains("piano") && out.summary[0].contains("bowed strings"));
+    }
+
+    #[test]
+    fn a_short_piano_passage_doesnt_make_an_ensemble_a_piano_piece() {
+        // Every part on the piano for the last fifth of the piece; otherwise strings.
+        let mut t = Track::default();
+        t.push(0, EventKind::tempo_bpm(120.0));
+        for ch in 0..2u8 {
+            t.push(0, EventKind::Channel(vec![0xC0 | ch, 48]));
+            t.push(8 * 1920, EventKind::Channel(vec![0xC0 | ch, 0]));
+        }
+        for bar in 0..10u64 {
+            let b = bar * 1920;
+            for (ch, key) in [(0u8, 55u8), (1, 67)] {
+                t.push(b, EventKind::Channel(vec![0x90 | ch, key, 90]));
+                t.push(b + 1800, EventKind::Channel(vec![0x80 | ch, key, 0]));
+            }
+        }
+        sort_track(&mut t, true);
+        let out = apply(&write(&[t], 480), &live()).unwrap();
+        assert_eq!(out.played_as, Style::Live);
+    }
+
+    #[test]
+    fn instruments_chosen_after_a_reset_to_the_piano_are_played_as_those_instruments() {
+        // Every channel reset to the piano first, then strings and a trumpet chosen before
+        // the first note, as many sequencer exports do: an ensemble, not a piano piece.
+        let mut t = Track::default();
+        t.push(0, EventKind::tempo_bpm(120.0));
+        t.push(0, EventKind::Channel(vec![0xC0, 0]));
+        t.push(0, EventKind::Channel(vec![0xC1, 0]));
+        t.push(200, EventKind::Channel(vec![0xC0, 48])); // strings
+        t.push(200, EventKind::Channel(vec![0xC1, 56])); // trumpet
+        for bar in 1..9u64 {
+            let b = bar * 1920;
+            for (ch, key) in [(0u8, 55u8), (0, 59), (0, 62), (1, 67)] {
+                t.push(b, EventKind::Channel(vec![0x90 | ch, key, 90]));
+                t.push(b + 1800, EventKind::Channel(vec![0x80 | ch, key, 0]));
+            }
+        }
+        sort_track(&mut t, true);
+        let out = apply(&write(&[t], 480), &live()).unwrap();
+        assert_eq!(out.played_as, Style::Live);
+        let p = parse(&out.smf);
+        assert!(
+            p.cc(0, 64).is_empty() && p.cc(1, 64).is_empty(),
+            "no piano pedal"
+        );
+        assert!(!p.cc(0, 11).is_empty(), "the strings swell");
     }
 
     #[test]

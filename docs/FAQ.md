@@ -356,10 +356,12 @@ applied.
 - **`--pianist`:** one pianist plays everything on the piano. Every part moves to the piano,
   and the drums are left out.
 - **`--live`:** live musicians.
-  - **Piano solos** (up to four piano channels, nothing else, no drums) are played by one
-    pianist, exactly as with `--pianist`.
+  - **Piano solos** (at least 80% of the bars only pianos, on up to four channels) are played by
+    one pianist, exactly as with `--pianist`.
   - **Everything else:** each part keeps its instrument and plays it the way that instrument is
     played: strings bow and swell, winds breathe, guitars strum, piano pedals, drums stay tight.
+    A part that changes instrument partway through plays each passage as the instrument it has
+    then.
 - **Both flags:** this acts like `--live`.
 
 ### Were these performances tuned to particular songs?
