@@ -257,6 +257,54 @@ pub fn parse_note(s: &str) -> Result<u8, String> {
 /// General MIDI percussion channel (channel 10, 0-based 9).
 pub const DRUM_CHANNEL: u8 = 9;
 
+/// Each channel's instrument as the piece plays it: the instrument chosen when the channel
+/// plays its first note. Many files first reset every channel (often to program 1, the piano)
+/// and only then choose the real instruments, so the first program change on a channel isn't
+/// always its instrument. A channel whose first instrument is chosen after its first note, or
+/// that plays no notes, has the first one chosen.
+///
+/// `T` is what's recorded with each choice: the program, or the program with its bank.
+pub struct FirstVoices<T> {
+    choices: [Vec<(u64, T)>; 16],
+    first_note: [u64; 16],
+}
+
+impl<T: Copy> Default for FirstVoices<T> {
+    fn default() -> Self {
+        FirstVoices {
+            choices: Default::default(),
+            first_note: [u64::MAX; 16],
+        }
+    }
+}
+
+impl<T: Copy> FirstVoices<T> {
+    /// An instrument chosen on a channel at a time (ticks or microseconds; any order).
+    pub fn choose(&mut self, channel: u8, at: u64, voice: T) {
+        self.choices[channel as usize & 15].push((at, voice));
+    }
+
+    /// A note started on a channel.
+    pub fn note(&mut self, channel: u8, at: u64) {
+        let first = &mut self.first_note[channel as usize & 15];
+        *first = (*first).min(at);
+    }
+
+    /// The channel's instrument, if the file chooses one. Of choices at the same time, the one
+    /// that comes later in the file counts.
+    pub fn get(&self, channel: u8) -> Option<T> {
+        let c = channel as usize & 15;
+        let mut list: Vec<&(u64, T)> = self.choices[c].iter().collect();
+        list.sort_by_key(|(at, _)| *at); // stable: file order at equal times
+        let first = self.first_note[c];
+        list.iter()
+            .rev()
+            .find(|(at, _)| first != u64::MAX && *at <= first)
+            .or(list.first())
+            .map(|(_, v)| *v)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +339,35 @@ mod tests {
         assert!(lookup("kazoo").is_err());
         assert!(lookup("sax").is_ok());
         assert!(lookup("guitar (").is_err()); // ambiguous
+    }
+
+    #[test]
+    fn a_channels_instrument_is_the_one_its_first_note_plays_on() {
+        let mut v = FirstVoices::default();
+        // Reset to the piano, then strings chosen before the first note.
+        v.choose(0, 0, 0u8);
+        v.choose(0, 200, 48);
+        v.note(0, 6000);
+        v.choose(0, 9000, 56); // a later change doesn't count
+        assert_eq!(v.get(0), Some(48));
+        // Chosen at the same moment as the first note: counts.
+        v.choose(1, 100, 40);
+        v.note(1, 100);
+        assert_eq!(v.get(1), Some(40));
+        // Chosen only after the first note: that first choice.
+        v.note(2, 0);
+        v.choose(2, 50, 73);
+        assert_eq!(v.get(2), Some(73));
+        // No notes: the first choice. Nothing chosen: none.
+        v.choose(3, 10, 30);
+        v.choose(3, 20, 31);
+        assert_eq!(v.get(3), Some(30));
+        assert_eq!(v.get(4), None);
+        // Several tracks: times, not the order they were recorded in.
+        v.choose(5, 300, 60);
+        v.choose(5, 0, 0);
+        v.note(5, 400);
+        assert_eq!(v.get(5), Some(60));
     }
 }
 

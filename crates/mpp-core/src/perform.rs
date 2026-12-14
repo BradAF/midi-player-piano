@@ -1178,7 +1178,8 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
     // Each channel's volume settings (controller 7), to tell a level set once from a part
     // whose loudness the file shapes over time.
     let mut volumes: [BTreeSet<u8>; 16] = Default::default();
-    let mut program: [Option<u8>; 16] = [None; 16];
+    // Each channel's instrument: the one its first note plays on (see gm::FirstVoices).
+    let mut voices = gm::FirstVoices::<u8>::default();
     let mut note_track: [Option<usize>; 16] = [None; 16];
     let mut track_names: Vec<(usize, String)> = Vec::new();
     for (ti, track) in smf.tracks.iter().enumerate() {
@@ -1195,6 +1196,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                             open.entry((ch, key.as_int()))
                                 .or_default()
                                 .push((tick, vel.as_int()));
+                            voices.note(ch, tick);
                             note_track[ch as usize].get_or_insert(ti);
                             continue;
                         }
@@ -1221,7 +1223,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
                             }
                         }
                         MidiMessage::ProgramChange { program: p } => {
-                            program[ch as usize].get_or_insert(p.as_int());
+                            voices.choose(ch, tick, p.as_int());
                         }
                         _ => {}
                     }
@@ -1270,6 +1272,7 @@ pub fn apply(bytes: &[u8], options: &PerformOptions) -> Result<Performance> {
         }
         tracks.push(out);
     }
+    let program: [Option<u8>; 16] = std::array::from_fn(|c| voices.get(c as u8));
     tempo.sort_by_key(|t| t.0);
     if tempo.first().is_none_or(|t| t.0 > 0) {
         tempo.insert(0, (0, 500_000));
@@ -3899,6 +3902,34 @@ mod tests {
             "+weight, roll=1.5"
         );
         assert!(Rules::parse("organ:+weight").is_err());
+    }
+
+    #[test]
+    fn instruments_chosen_after_a_reset_to_the_piano_are_played_as_those_instruments() {
+        // Every channel reset to the piano first, then strings and a trumpet chosen before
+        // the first note, as many sequencer exports do: an ensemble, not a piano piece.
+        let mut t = Track::default();
+        t.push(0, EventKind::tempo_bpm(120.0));
+        t.push(0, EventKind::Channel(vec![0xC0, 0]));
+        t.push(0, EventKind::Channel(vec![0xC1, 0]));
+        t.push(200, EventKind::Channel(vec![0xC0, 48])); // strings
+        t.push(200, EventKind::Channel(vec![0xC1, 56])); // trumpet
+        for bar in 1..9u64 {
+            let b = bar * 1920;
+            for (ch, key) in [(0u8, 55u8), (0, 59), (0, 62), (1, 67)] {
+                t.push(b, EventKind::Channel(vec![0x90 | ch, key, 90]));
+                t.push(b + 1800, EventKind::Channel(vec![0x80 | ch, key, 0]));
+            }
+        }
+        sort_track(&mut t, true);
+        let out = apply(&write(&[t], 480), &live()).unwrap();
+        assert_eq!(out.played_as, Style::Live);
+        let p = parse(&out.smf);
+        assert!(
+            p.cc(0, 64).is_empty() && p.cc(1, 64).is_empty(),
+            "no piano pedal"
+        );
+        assert!(!p.cc(0, 11).is_empty(), "the strings swell");
     }
 
     #[test]

@@ -390,6 +390,8 @@ impl Song {
         };
         let mut seen_channels = [false; 16];
         let mut bank = [(0u8, 0u8); 16];
+        // Each channel's instrument: the one its first note plays on (see gm::FirstVoices).
+        let mut voices = crate::gm::FirstVoices::<(u8, (u8, u8))>::default();
         // Quarter notes per tick; timecode files have no beats, so count half-seconds.
         let ppq = match smf.header.timing {
             Timing::Metrical(ppq) => Some(ppq.as_int().max(1) as f64),
@@ -410,6 +412,7 @@ impl Song {
                         MidiMessage::NoteOn { vel, .. } if vel.as_int() > 0 => {
                             info.notes += 1;
                             info.notes_per_channel[ch as usize] += 1;
+                            voices.note(ch, ev.tick);
                             if !seen_channels[ch as usize] {
                                 seen_channels[ch as usize] = true;
                                 info.channels.push(ch);
@@ -424,11 +427,8 @@ impl Song {
                                 bank[ch as usize].1 = value.as_int();
                             }
                         }
-                        MidiMessage::ProgramChange { program }
-                            if !info.programs.iter().any(|(c, _)| *c == ch) =>
-                        {
-                            info.programs.push((ch, program.as_int()));
-                            info.banks[ch as usize] = bank[ch as usize];
+                        MidiMessage::ProgramChange { program } => {
+                            voices.choose(ch, ev.tick, (program.as_int(), bank[ch as usize]));
                         }
                         _ => {}
                     }
@@ -469,6 +469,12 @@ impl Song {
             }
         }
         info.channels.sort_unstable();
+        for ch in 0..16u8 {
+            if let Some((program, bank)) = voices.get(ch) {
+                info.programs.push((ch, program));
+                info.banks[ch as usize] = bank;
+            }
+        }
         info.expression = crate::perform::analyze(&smf);
         info.effects = crate::effects::describe_file(bytes);
         let duration_us = now_us.round() as u64;
