@@ -94,13 +94,28 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
+/// Reads curl's output: the answer, then the HTTP status on a line of its own.
+fn read_answer(url: &str, out: &str) -> Result<Release> {
+    let (body, status) = out.rsplit_once('\n').unwrap_or(("", out));
+    match status.trim() {
+        "200" => parse_release(body),
+        // GitHub answers 404 until a release is published (drafts and pre-releases don't count).
+        "404" => {
+            bail!("no release has been published at {url} yet, so there's nothing newer to get")
+        }
+        code => bail!("couldn't check {url} for updates (the server answered HTTP {code})"),
+    }
+}
+
 /// Asks the address for the latest release (with `curl`, as SoundFont downloads do).
 pub fn check(url: &str) -> Result<Check> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("the update address should start with https:// (got \"{url}\")");
     }
+    // Without -f, to tell "nothing published yet" (404) from a network problem: the HTTP status
+    // comes on a last line of its own.
     let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "15"])
+        .args(["-sSL", "--max-time", "15", "-w", "\n%{http_code}"])
         .args(["-H", "Accept: application/vnd.github+json"])
         .args(["-A", concat!("mpp/", env!("CARGO_PKG_VERSION"))])
         .arg(url)
@@ -117,7 +132,7 @@ pub fn check(url: &str) -> Result<Check> {
             }
         );
     }
-    let latest = parse_release(&String::from_utf8_lossy(&out.stdout))?;
+    let latest = read_answer(url, &String::from_utf8_lossy(&out.stdout))?;
     Ok(Check {
         current: CURRENT.to_string(),
         newer: is_newer(&latest.version, CURRENT),
@@ -142,6 +157,20 @@ mod tests {
         );
         assert!(!is_newer("1.0.0-beta.2", "1.0.0"));
         assert!(!is_newer("nonsense", "0.1.0"));
+    }
+
+    #[test]
+    fn nothing_published_yet_is_said_plainly() {
+        let url = "https://api.github.com/repos/o/r/releases/latest";
+        let e = read_answer(url, "{\"message\":\"Not Found\"}\n404").unwrap_err();
+        assert!(
+            e.to_string().contains("no release has been published"),
+            "{e}"
+        );
+        let e = read_answer(url, "busy\n503").unwrap_err();
+        assert!(e.to_string().contains("HTTP 503"), "{e}");
+        let ok = read_answer(url, "{\"tag_name\":\"v0.1.1\"}\n200").unwrap();
+        assert_eq!(ok.version, "0.1.1");
     }
 
     #[test]
