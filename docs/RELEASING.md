@@ -13,10 +13,18 @@ With `SHA256SUMS.txt`, a checksum for every file.
 
 ## Making a release
 
-1. Set the version in `Cargo.toml` (`[workspace.package] version`) and
-   `crates/mpp-gui/tauri.conf.json` (`version`), and merge that.
+1. On a branch, run `scripts/set-version.sh`. It shows the current version, asks for the new
+   one (or takes it as an argument: `scripts/set-version.sh 1.2.0`), and sets it everywhere
+   it's written:
+   - `Cargo.toml` (`[workspace.package] version`)
+   - the `mpp-core` dependency in `crates/mpp-cli/Cargo.toml` and `crates/mpp-gui/Cargo.toml`
+   - `crates/mpp-gui/tauri.conf.json` (`version`)
+   - `Cargo.lock`, through `cargo update --workspace`
+
+   Commit the five files and merge them.
 2. Tag `main` and push the tag: `git tag v1.2.0 && git push origin v1.2.0`. The workflow
-   stops if the tag doesn't match both versions from step 1.
+   stops if the tag doesn't match the version in `Cargo.toml`, `tauri.conf.json` and
+   `Cargo.lock`.
 3. When the workflow finishes, open the draft under **Releases** (it already holds every
    file), check it, write the notes and publish it: **Edit → Publish release**. Don't make a
    new release from the tag on the website: it would be a second, empty one. The app's update

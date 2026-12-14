@@ -326,6 +326,181 @@ fn shuffle_list(app: State<App>) -> StateOut {
     state_out(&app)
 }
 
+/// Writes a new title into the playing song's file (see [`mpp_core::song::set_title`]); the
+/// title shown changes with it.
+#[tauri::command]
+fn set_title(app: State<App>, title: String) -> Res<String> {
+    let path = app
+        .shared
+        .lock()
+        .unwrap()
+        .current_path
+        .clone()
+        .ok_or("play a song first")?;
+    mpp_core::song::set_title(&path, &title).map_err(err)?;
+    let title = title.trim().to_string();
+    let mut s = app.shared.lock().unwrap();
+    if let Some(v) = &s.view {
+        let mut v = (**v).clone();
+        v.title = title.clone();
+        s.view = Some(Arc::new(v));
+    }
+    Ok(title)
+}
+
+// ---- File operations from the playlist (its right-click menu) ----
+
+/// The song at this place in the list.
+fn item_at(app: &App, index: usize) -> Res<Item> {
+    app.shared
+        .lock()
+        .unwrap()
+        .items
+        .get(index)
+        .cloned()
+        .ok_or_else(|| "That song is no longer in the list.".to_string())
+}
+
+/// Puts `item` in the list just after `index`, keeping the song playing where it is.
+fn insert_after(app: &App, index: usize, item: Item) -> StateOut {
+    let items = {
+        let mut s = app.shared.lock().unwrap();
+        let at = (index + 1).min(s.items.len());
+        s.items.insert(at, item);
+        s.current = s.current.map(|c| if c >= at { c + 1 } else { c });
+        s.items.clone()
+    };
+    app.session.send(Command::SetPlaylist(items));
+    state_out(app)
+}
+
+/// The file's new path for a new name typed in the list: the same folder and kind of file.
+fn renamed_path(path: &std::path::Path, name: &str) -> Res<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("Type a name for the file.".into());
+    }
+    if name.contains(['/', '\\', ':']) {
+        return Err("A file name can't contain / \\ or :".into());
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
+    // "Song" and "Song.mid" both mean Song.mid.
+    let file = match &ext {
+        Some(e)
+            if !name
+                .to_lowercase()
+                .ends_with(&format!(".{}", e.to_lowercase())) =>
+        {
+            format!("{name}.{e}")
+        }
+        _ => name.to_string(),
+    };
+    Ok(path.with_file_name(file))
+}
+
+/// A name for a copy of the file beside it that isn't taken: "Song copy.mid", "Song copy
+/// 2.mid" (Windows: "Song - Copy.mid", "Song - Copy (2).mid"), as the system's file manager
+/// names them.
+fn copy_path(path: &std::path::Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (1..)
+        .map(|n| {
+            let name = match (cfg!(windows), n) {
+                (true, 1) => format!("{stem} - Copy{ext}"),
+                (true, n) => format!("{stem} - Copy ({n}){ext}"),
+                (false, 1) => format!("{stem} copy{ext}"),
+                (false, n) => format!("{stem} copy {n}{ext}"),
+            };
+            path.with_file_name(name)
+        })
+        .find(|p| !p.exists())
+        .unwrap()
+}
+
+/// Renames the song's file on disk; every entry for it in the list follows.
+#[tauri::command]
+fn rename_item(app: State<App>, index: usize, name: String) -> Res<StateOut> {
+    let item = item_at(&app, index)?;
+    let to = renamed_path(&item.path, &name)?;
+    if to == item.path {
+        return Ok(state_out(&app));
+    }
+    // A name that differs only in capitals is the same file on macOS and Windows.
+    let same_file =
+        to.to_string_lossy().to_lowercase() == item.path.to_string_lossy().to_lowercase();
+    if to.exists() && !same_file {
+        return Err(format!(
+            "There's already a file named \"{}\" there.",
+            to.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    std::fs::rename(&item.path, &to).map_err(|e| format!("Couldn't rename the file: {e}"))?;
+    let items = {
+        let mut s = app.shared.lock().unwrap();
+        for i in s.items.iter_mut().filter(|i| i.path == item.path) {
+            i.path = to.clone();
+            // The list shows the new name, not a title a playlist gave it.
+            i.title = None;
+        }
+        if s.current_path.as_ref() == Some(&item.path) {
+            s.current_path = Some(to.clone());
+        }
+        s.items.clone()
+    };
+    app.session.send(Command::Renamed {
+        from: item.path,
+        to,
+    });
+    app.session.send(Command::SetPlaylist(items));
+    Ok(state_out(&app))
+}
+
+/// Moves the song's file to the Trash (Recycle Bin) and takes it out of the list. A song
+/// playing carries on to its end, as when it's removed from the list.
+#[tauri::command]
+fn trash_item(app: State<App>, index: usize) -> Res<StateOut> {
+    let item = item_at(&app, index)?;
+    trash::delete(&item.path).map_err(|e| format!("Couldn't move the file to the Trash: {e}"))?;
+    let items = {
+        let mut s = app.shared.lock().unwrap();
+        let order: Vec<usize> = (0..s.items.len())
+            .filter(|&i| s.items[i].path != item.path)
+            .collect();
+        s.current = s.current.and_then(|c| order.iter().position(|&i| i == c));
+        s.items = order.iter().map(|&i| s.items[i].clone()).collect();
+        s.items.clone()
+    };
+    app.session.send(Command::SetPlaylist(items));
+    Ok(state_out(&app))
+}
+
+/// Lists the song again, just after itself.
+#[tauri::command]
+fn duplicate_item(app: State<App>, index: usize) -> Res<StateOut> {
+    let item = item_at(&app, index)?;
+    Ok(insert_after(&app, index, item))
+}
+
+/// Copies the song's file beside it ("Song copy.mid") and lists the copy just after it.
+#[tauri::command]
+fn copy_item(app: State<App>, index: usize) -> Res<StateOut> {
+    let item = item_at(&app, index)?;
+    let to = copy_path(&item.path);
+    std::fs::copy(&item.path, &to).map_err(|e| format!("Couldn't copy the file: {e}"))?;
+    Ok(insert_after(
+        &app,
+        index,
+        Item {
+            path: to,
+            title: None,
+        },
+    ))
+}
+
 #[tauri::command]
 fn play(app: State<App>, index: usize) {
     app.session.send(Command::Play(index));
@@ -652,7 +827,7 @@ fn open(config: &Config, name: &str) -> anyhow::Result<(Output, Option<Tap>)> {
         Output {
             name,
             sink: Box::new(conn),
-            keyboard: config.clone(),
+            keyboard: config.for_keyboard(),
         },
         None,
     ))
@@ -1046,6 +1221,11 @@ fn build<R: Runtime>(builder: tauri::Builder<R>, start: Start) -> tauri::Builder
             save_playlist,
             set_order,
             shuffle_list,
+            rename_item,
+            set_title,
+            trash_item,
+            duplicate_item,
+            copy_item,
             play,
             transport,
             seek,
@@ -1141,6 +1321,42 @@ mod tests {
         assert!(!should_reopen("DGX-205", true, true, &[]), "not back yet");
         assert!(!should_reopen(SYNTH, true, true, &ports), "the synth");
         assert!(!should_reopen("", true, true, &ports), "no output");
+    }
+
+    #[test]
+    fn a_new_name_keeps_the_folder_and_kind_of_file() {
+        let p = std::path::Path::new("/music/Old.mid");
+        assert_eq!(
+            renamed_path(p, "New").unwrap(),
+            PathBuf::from("/music/New.mid")
+        );
+        assert_eq!(
+            renamed_path(p, " New.MID ").unwrap(),
+            PathBuf::from("/music/New.MID")
+        );
+        assert_eq!(
+            renamed_path(p, "New.midi").unwrap(),
+            PathBuf::from("/music/New.midi.mid")
+        );
+        assert!(renamed_path(p, "  ").is_err());
+        assert!(renamed_path(p, "../New").is_err());
+        assert!(renamed_path(p, "a/b").is_err());
+    }
+
+    #[test]
+    fn a_copy_gets_a_name_not_taken() {
+        let d = std::env::temp_dir().join(format!("mpp-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let song = d.join("Song.mid");
+        let (first, second) = if cfg!(windows) {
+            ("Song - Copy.mid", "Song - Copy (2).mid")
+        } else {
+            ("Song copy.mid", "Song copy 2.mid")
+        };
+        assert_eq!(copy_path(&song), d.join(first));
+        std::fs::write(d.join(first), b"").unwrap();
+        assert_eq!(copy_path(&song), d.join(second));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Where the window's page comes from, as each system names it.
@@ -1249,6 +1465,72 @@ mod tests {
             }
         }
         write(&[t], mpp_core::PPQ)
+    }
+
+    #[test]
+    fn songs_are_renamed_and_duplicated_from_the_list() {
+        let h = Harness::new("files");
+        std::fs::write(h.dir.join("a.mid"), song(40)).unwrap();
+        std::fs::write(h.dir.join("b.mid"), song(2)).unwrap();
+        let paths = [h.dir.join("a.mid"), h.dir.join("b.mid")].map(|p| p.display().to_string());
+        h.call("add_paths", json!({ "paths": paths })).unwrap();
+        h.call("play", json!({"index": 1})).unwrap();
+        h.wait("started");
+        let titles = |st: &serde_json::Value| -> Vec<String> {
+            st["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["title"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        // Listed again just after itself: the song playing stays the one playing.
+        let st = h.call("duplicate_item", json!({"index": 0})).unwrap();
+        assert_eq!(titles(&st), ["a", "a", "b"]);
+        assert_eq!(st["current"], 2);
+
+        // A copy on disk, listed after the original.
+        let st = h.call("copy_item", json!({"index": 2})).unwrap();
+        let copy = if cfg!(windows) { "b - Copy" } else { "b copy" };
+        assert_eq!(titles(&st), ["a", "a", "b", copy]);
+        assert!(h.dir.join(format!("{copy}.mid")).exists());
+        assert_eq!(st["current"], 2);
+
+        // Renaming the song playing: every entry for the file follows, it keeps playing.
+        let st = h
+            .call("rename_item", json!({"index": 0, "name": "c"}))
+            .unwrap();
+        assert_eq!(titles(&st), ["c", "c", "b", copy]);
+        assert!(h.dir.join("c.mid").exists() && !h.dir.join("a.mid").exists());
+        let st = h
+            .call("rename_item", json!({"index": 2, "name": "d"}))
+            .unwrap();
+        assert_eq!(titles(&st), ["c", "c", "d", copy]);
+        assert_eq!(st["current"], 2);
+        // Prepared again from its new name: a mode change still works.
+        h.call(
+            "set_mode",
+            json!({"style": "pianist", "arrangement": "none"}),
+        )
+        .unwrap();
+        assert_eq!(h.wait("changed")["info"][0], "File: d.mid");
+
+        // A new title, written into the song playing's file.
+        assert_eq!(
+            h.call("set_title", json!({"title": " Jenova "})).unwrap(),
+            "Jenova"
+        );
+        let saved =
+            Song::from_smf_bytes(&std::fs::read(h.dir.join("d.mid")).unwrap(), "d").unwrap();
+        assert_eq!(saved.title, "Jenova");
+
+        // A name that's taken is refused, and nothing changes.
+        let e = h
+            .call("rename_item", json!({"index": 0, "name": "d"}))
+            .unwrap_err();
+        assert!(e.contains("already a file"), "{e}");
+        assert!(h.dir.join("c.mid").exists());
     }
 
     #[test]

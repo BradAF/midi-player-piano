@@ -512,6 +512,7 @@ chorus = 0
 [defaults]
 port = "DGX"
 rules = "pianist:hand-balance,pianist:ostinato"   # your usual --rules
+song_banks = "standard"   # or "as-written": see below
 
 [soundfont]       # the built-in synth (set by `mpp soundfont install` and `set`)
 default = "MuseScore_General"
@@ -531,6 +532,15 @@ check_on_startup = false        # the app looks each time it starts unless this 
 - **`[substitute]` keys:** a General MIDI program, or a bank voice that songs ask for, such as
   `"0/1/1"`. A song that chooses a specific bank isn't affected by a plain `1 = …` line,
   because it asked for that exact voice. Add its bank voice as its own line, as above.
+- **Bank voices the keyboard lacks** (`[defaults] song_banks`): many files ask for banks from
+  the keyboard they were made on, such as Roland's variation banks. A keyboard without that
+  bank would leave the part silent, so when playing to a keyboard, a bank voice that isn't a
+  `[substitute]` key plays as its plain General MIDI instrument, then any `[substitute]` line
+  for that program applies. Roland's own devices do the same with a variation they lack. Bank
+  voices this file names itself, in `[voices]` or as a `[substitute]` or `[solo]` voice, are
+  known to be there and are sent as they are. For a keyboard that has the banks your songs ask
+  for, `song_banks = "as-written"` sends every bank voice as the song wrote it. The built-in
+  synth and saved files aren't affected.
 - **`[substitute]`:** applies whenever that voice is asked for while playing. That
   covers a song's own parts, `-i 1`, and the piano chosen by `--pianist`. It only changes what's
   sent to the keyboard: saved files stay standard General MIDI, so they sound right anywhere.
@@ -597,7 +607,8 @@ mpp note C2 -c 10 -i 1-8 -l 1     # drums: each kit, one second each
   are written `F#3`, `Bb5`; MIDI numbers 0–127 work too. Yamaha keyboards label middle C as
   `C3`, so their manuals' note names are an octave lower than `mpp`'s.
 - **Empty slots:** a bank voice the keyboard doesn't have usually falls back to a standard
-  voice or stays silent.
+  voice or stays silent. `-i` sends the voice you give as it is; for songs' own bank voices,
+  see `song_banks` under the config file.
 
 ## Recording the keyboard
 
@@ -903,7 +914,16 @@ mpp-app
   **Add folder…** (a folder brings every song in it and its subfolders). Click a song to play
   it, drag it by its handle (⋮⋮) to reorder, and × removes it. **Open playlist…** and **Save…** read and write
   `.m3u` playlists. **Shuffle** reorders the list once; **Random play** leaves the list alone and
-  picks each next song at random, each once.
+  picks each next song at random, each once. The list scrolls to keep the song playing in view.
+- **The title:** click the song's title at the top to change it. ✓ (or Enter) saves it into
+  the song's file, where other players see it too: a MIDI file's title (its first track's
+  name), or a MusicXML score's work title. ↺ (or Escape) puts it back. Compressed MusicXML
+  (`.mxl`) and `.rmi` files can't be retitled.
+- **A song's menu:** right-click a song for **Rename…** (renames its file; type the new name
+  in the list, Enter to keep it, Escape to cancel), **Duplicate in playlist**, **Duplicate on
+  disk** (a copy of the file beside it, "Song copy.mid", added after it), **Remove from
+  playlist** and **Move to Trash…** (Recycle Bin on Windows; asks first). A song that's playing
+  carries on through a rename, and plays to its end when it's removed or moved to the Trash.
 - **Modes:** As written, Pianist or Live, with no arrangement, Relax or Lo-fi. They switch
   mid-song, from the same beat. Live plays a piece for piano alone as one pianist. When it
   does, Pianist is outlined and a note says so, and the Performance panel shows Pianist's

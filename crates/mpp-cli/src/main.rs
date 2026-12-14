@@ -1231,7 +1231,7 @@ impl Output {
         if self.synth {
             config().without_keyboard()
         } else {
-            config().clone()
+            config().for_keyboard()
         }
     }
 }
