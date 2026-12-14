@@ -23,6 +23,7 @@ souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+trash = "5.4.2"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

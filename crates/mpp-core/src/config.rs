@@ -53,6 +53,12 @@ pub struct Config {
     /// `[updates] check_on_startup`: the app looks for a new release when it starts. On unless
     /// set to false.
     pub check_updates_on_startup: Option<bool>,
+    /// `[defaults] song_banks = "as-written"`: send a song's bank voices to the keyboard as
+    /// they are, for a keyboard that has the banks songs ask for. Otherwise a bank voice the
+    /// keyboard isn't known to have plays as its General MIDI program.
+    pub song_banks_as_written: bool,
+    /// These are the settings for playing to a keyboard (see [`Config::for_keyboard`]).
+    pub to_keyboard: bool,
 }
 
 /// A starting point written by `mpp config --init`.
@@ -91,6 +97,10 @@ pub const TEMPLATE: &str = r#"# MIDI Player Piano settings. Lines starting with 
 # the built-in rules, and --rules on the command line adds to these (later wins). A pianist: or
 # live: prefix limits a rule to piano solos or to ensembles.
 # rules = "pianist:hand-balance,pianist:ostinato"
+# When playing to the keyboard, a bank voice a song asks for that this file doesn't name (in
+# [voices], or as a [substitute] or [solo] voice) plays as its General MIDI instrument, so a
+# bank the keyboard lacks isn't silent. "as-written" sends songs' bank voices as they are.
+# song_banks = "standard"
 
 [soundfont]
 # The built-in synth, for playing without a MIDI device (--port synth) and for .wav files.
@@ -195,6 +205,13 @@ pub fn parse(text: &str) -> Result<Config> {
                 "rules" => {
                     crate::perform::Rules::parse(&value).with_context(at)?;
                     c.rules = Some(value);
+                }
+                "song_banks" => {
+                    c.song_banks_as_written = match value.to_ascii_lowercase().as_str() {
+                        "as-written" | "as written" => true,
+                        "standard" => false,
+                        _ => bail!("{}: song_banks is \"standard\" or \"as-written\"", at()),
+                    }
                 }
                 _ => bail!("{}: unknown setting \"{key}\" in [defaults]", at()),
             },
@@ -408,8 +425,34 @@ impl Config {
             substitute: Vec::new(),
             solo: Vec::new(),
             effects: Default::default(),
+            to_keyboard: false,
             ..self.clone()
         }
+    }
+
+    /// These settings for playing to a MIDI device (a keyboard): as they are, and a song's
+    /// bank voices the keyboard isn't known to have play as their General MIDI program.
+    pub fn for_keyboard(&self) -> Config {
+        Config {
+            to_keyboard: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether a bank voice a song asks for goes to the keyboard as its General MIDI program
+    /// instead. Kept: with `song_banks = "as-written"`, and a voice this file uses itself
+    /// ([voices], or a voice put in place by [substitute] or [solo]), which the keyboard has.
+    pub fn bank_falls_back(&self, asked: Voice) -> bool {
+        let known = |v: &Voice| v.bank == asked.bank && v.program == asked.program;
+        self.to_keyboard
+            && !self.song_banks_as_written
+            && asked.bank.is_some_and(|b| b != (0, 0))
+            && !self.voices.iter().any(|(_, v)| known(v))
+            && !self
+                .substitute
+                .iter()
+                .chain(&self.solo)
+                .any(|(_, v)| known(v))
     }
 
     /// Lines describing the settings, for `mpp config`.

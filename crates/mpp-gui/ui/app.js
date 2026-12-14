@@ -14,6 +14,7 @@ let position = 0;
 let duration = 0;
 let paused = false;
 let seeking = false;
+let renaming = null; // a song's new name being typed in the list ({ pending })
 
 const fmt = (ms) => {
   const s = Math.floor(ms / 1000);
@@ -40,8 +41,16 @@ async function call(cmd, args) {
 
 // ---- Playlist ----
 
-function renderPlaylist() {
+// `follow`: scroll so the song playing is in view (a new song started).
+function renderPlaylist(follow = false) {
+  // A name being typed in: the list is drawn again once it's done.
+  if (renaming) {
+    renaming.pending = true;
+    return;
+  }
   const ol = $("items");
+  // Emptying the list would scroll it to the top: keep the place.
+  const scroll = ol.scrollTop;
   ol.innerHTML = "";
   $("empty").style.display = st.items.length ? "none" : "block";
   st.items.forEach((item, i) => {
@@ -56,7 +65,7 @@ function renderPlaylist() {
     const x = document.createElement("button");
     x.className = "x";
     x.textContent = "×";
-    x.title = "Remove";
+    x.title = "Remove from playlist";
     x.onclick = (e) => {
       e.stopPropagation();
       reorder(st.items.map((_, j) => j).filter((j) => j !== i));
@@ -64,12 +73,106 @@ function renderPlaylist() {
     li.append(t, x);
     // A click plays the song; the handle drags it and × removes it.
     li.onclick = (e) => {
-      if (e.target.closest(".grip, .x")) return;
+      if (e.target.closest(".grip, .x, .rename")) return;
       call("play", { index: i });
     };
     li.querySelector(".grip").onpointerdown = (e) => startDrag(e, li, i);
+    li.oncontextmenu = (e) => {
+      e.preventDefault();
+      itemMenu(i, li);
+    };
     ol.append(li);
   });
+  ol.scrollTop = scroll;
+  // Scrolled only as far as needed: a song further down ends up as the last one showing.
+  if (follow) ol.querySelector("li.current")?.scrollIntoView({ block: "nearest" });
+}
+
+// ---- A song's right-click menu: playlist and file operations ----
+
+const isWindows = navigator.userAgent.includes("Windows");
+const trashName = isWindows ? "Recycle Bin" : "Trash";
+// The file's name without its folder or extension.
+const fileStem = (path) => path.split(/[\\/]/).pop().replace(/\.[^.]*$/, "");
+const fileName = (path) => path.split(/[\\/]/).pop();
+
+async function itemMenu(i, li) {
+  const { Menu, MenuItem, PredefinedMenuItem } = window.__TAURI__.menu;
+  const item = st.items[i];
+  const update = (next) => {
+    st = next;
+    renderPlaylist();
+  };
+  const menu = await Menu.new({
+    items: [
+      await MenuItem.new({ text: "Play", action: () => call("play", { index: i }) }),
+      await PredefinedMenuItem.new({ item: "Separator" }),
+      await MenuItem.new({ text: "Rename…", action: () => startRename(i, li) }),
+      await MenuItem.new({
+        text: "Duplicate in playlist",
+        action: async () => update(await call("duplicate_item", { index: i })),
+      }),
+      await MenuItem.new({
+        text: "Duplicate on disk",
+        action: async () => update(await call("copy_item", { index: i })),
+      }),
+      await PredefinedMenuItem.new({ item: "Separator" }),
+      await MenuItem.new({
+        text: "Remove from playlist",
+        action: () => reorder(st.items.map((_, j) => j).filter((j) => j !== i)),
+      }),
+      await MenuItem.new({
+        text: `Move to ${trashName}…`,
+        action: async () => {
+          const listed = st.items.filter((x) => x.path === item.path).length;
+          const ok = await dialog.ask(
+            `Move "${fileName(item.path)}" to the ${trashName}?` +
+              (listed > 1 ? ` It's in the playlist ${listed} times; all are removed.` : ""),
+            { title: `Move to ${trashName}`, kind: "warning", okLabel: `Move to ${trashName}`, cancelLabel: "Cancel" },
+          );
+          if (ok) update(await call("trash_item", { index: i }));
+        },
+      }),
+    ],
+  });
+  await menu.popup();
+}
+
+// Renaming in place: the title becomes a box with the file's name. Enter or clicking away
+// renames; Escape leaves it as it was.
+
+function startRename(i, li) {
+  const item = st.items[i];
+  const t = li.querySelector(".t");
+  const box = document.createElement("input");
+  box.className = "rename";
+  box.value = fileStem(item.path);
+  box.spellcheck = false;
+  t.replaceWith(box);
+  box.focus();
+  box.select();
+  renaming = { pending: false };
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const name = box.value.trim();
+    renaming = null;
+    if (save && name && name !== fileStem(item.path)) {
+      try {
+        st = await call("rename_item", { index: i, name });
+      } catch {
+        // The reason is shown; the list goes back as it was.
+      }
+    }
+    renderPlaylist();
+  };
+  box.onkeydown = (e) => {
+    e.stopPropagation(); // not the player's keyboard shortcuts
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
+  };
+  box.onblur = () => finish(true);
 }
 
 async function reorder(order) {
@@ -467,9 +570,86 @@ const viz = createViz({
   onChannelMove: (changes) => setMix(changes).catch(() => {}),
 });
 
+// ---- The title, edited in place ----
+
+// The title as the song has it, and which song it's for: an unsaved edit stays through a mode
+// change and is dropped when another song starts.
+let titleShown = "";
+let titleSong = null;
+
+function renderTitle() {
+  const t = $("title");
+  const song = st.current === null ? null : st.items[st.current]?.path ?? null;
+  const title = song === null ? "Nothing playing" : st.view?.title ?? "";
+  const edited = t.classList.contains("edited") && song === titleSong;
+  titleShown = title;
+  titleSong = song;
+  if (song === null) t.removeAttribute("contenteditable");
+  else {
+    t.setAttribute("contenteditable", "plaintext-only");
+    t.title = "Click to change the title";
+  }
+  if (!edited) {
+    t.textContent = title;
+    titleEdited();
+  }
+}
+
+function titleEdited() {
+  const t = $("title");
+  const changed = titleSong !== null && t.textContent !== titleShown;
+  t.classList.toggle("edited", changed);
+  $("title-save").hidden = !changed;
+  $("title-reset").hidden = !changed;
+}
+
+async function saveTitle() {
+  const t = $("title");
+  const text = t.textContent.replace(/\s+/g, " ").trim();
+  if (!text) return resetTitle();
+  try {
+    const saved = await call("set_title", { title: text });
+    if (st.view) st.view.title = saved;
+    titleShown = saved;
+    t.textContent = saved;
+    titleEdited();
+    t.blur();
+    toast("Title saved into the song's file.", true);
+  } catch {
+    // The reason is shown; the edit stays, to change or put back.
+  }
+}
+
+function resetTitle() {
+  const t = $("title");
+  t.textContent = titleShown;
+  titleEdited();
+  t.blur();
+}
+
+$("title").oninput = titleEdited;
+$("title").onkeydown = (e) => {
+  e.stopPropagation(); // not the player's keyboard shortcuts
+  if (e.key === "Enter") {
+    e.preventDefault();
+    saveTitle();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    resetTitle();
+  }
+};
+// Pasted text arrives as one line.
+$("title").onpaste = (e) => {
+  e.preventDefault();
+  const text = (e.clipboardData?.getData("text/plain") ?? "").replace(/\s+/g, " ");
+  document.execCommand("insertText", false, text);
+};
+$("title-save").onclick = saveTitle;
+$("title-reset").onclick = resetTitle;
+
 function renderSong() {
   const view = st.view;
-  $("title").textContent = st.current === null ? "Nothing playing" : view?.title ?? "";
+  renderTitle();
   $("subtitle").textContent =
     st.current === null
       ? st.items.length
@@ -514,7 +694,7 @@ listen("session", ({ payload: e }) => {
       viz.song(e.view, true);
       renderModes();
       if (!$("perf").hidden) renderRules();
-      renderPlaylist();
+      renderPlaylist(true);
       renderSong();
       renderPosition();
       break;

@@ -85,6 +85,12 @@ pub enum Command {
     /// Replaces the playlist. The song playing carries on (it is found in the new list by
     /// its file), and the next song is the one after it in the new list.
     SetPlaylist(Vec<Item>),
+    /// A song's file has a new name (renamed on disk): the list follows it, and the song
+    /// playing, if it's that one, carries on and is read from there when it's prepared again.
+    Renamed {
+        from: std::path::PathBuf,
+        to: std::path::PathBuf,
+    },
     /// New settings: the song playing switches to them at the same beat.
     SetSettings(Box<Settings>),
     /// One channel's voice (0-based channel), or `None` for the song's own.
@@ -1150,7 +1156,14 @@ impl Engine {
             Command::SetPlaylist(items) => {
                 if let Some(n) = &mut self.now {
                     let path = &self.items[n.index].path;
-                    match items.iter().position(|i| &i.path == path) {
+                    // A file listed twice: the copy nearest its old place.
+                    let found = items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, i)| &i.path == path)
+                        .min_by_key(|(i, _)| i.abs_diff(n.index))
+                        .map(|(i, _)| i);
+                    match found {
                         Some(i) => n.index = i,
                         // Gone from the list: the next song is the one now at its place.
                         None => n.index = n.index.saturating_sub(1).min(items.len()),
@@ -1163,6 +1176,11 @@ impl Engine {
                     self.history.push(n.index);
                     let i = n.index;
                     self.mark_played(i);
+                }
+            }
+            Command::Renamed { from, to } => {
+                for i in self.items.iter_mut().filter(|i| i.path == from) {
+                    i.path = to.clone();
                 }
             }
             Command::SetSettings(s) => {
@@ -1382,6 +1400,49 @@ mod tests {
             took >= Duration::from_millis(ms - early) && took <= Duration::from_millis(ms + late),
             "{what} took {took:?}, expected about {ms} ms"
         );
+    }
+
+    #[test]
+    fn a_song_renamed_while_playing_is_read_from_its_new_name() {
+        let d = dir("renamed");
+        let x = song(&d, "x.mid", 12);
+        let a = song(&d, "a.mid", 12);
+        let sink = MemorySink::default();
+        let (tx, rx) = mpsc::channel();
+        let s = Session::spawn(
+            output(&sink),
+            items(&[&x, &a]),
+            Settings::default(),
+            quick(),
+            tx,
+        );
+        wait_for(&rx, |e| matches!(e, Event::SongStarted { .. }));
+        s.send(Command::Play(1));
+        wait_for(&rx, |e| matches!(e, Event::SongStarted { index: 1, .. }));
+        let b = d.join("b.mid");
+        std::fs::rename(&a, &b).unwrap();
+        s.send(Command::Renamed {
+            from: a.clone(),
+            to: b.clone(),
+        });
+        s.send(Command::SetPlaylist(items(&[&x, &b])));
+        // Prepared again from the file, now under its new name.
+        s.send(Command::SetSettings(Box::new(Settings {
+            tempo: Some(300.0),
+            ..Default::default()
+        })));
+        let events = wait_for(&rx, |e| {
+            matches!(e, Event::SongChanged { .. } | Event::SettingsFailed(_))
+        });
+        assert!(
+            matches!(events.last(), Some(Event::SongChanged { info, .. }) if info[0] == "File: b.mid"),
+            "{:?}",
+            events
+                .last()
+                .map(|e| format!("{e:?}").chars().take(200).collect::<String>())
+        );
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

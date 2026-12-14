@@ -295,6 +295,103 @@ pub fn transform_full(bytes: &[u8], options: &LoadOptions) -> Result<Transformed
     })
 }
 
+/// Writes a new title into a song's file: a MIDI file's first track name (what [`Song::load`]
+/// shows as its title), or a MusicXML score's work title. The rest of the file is kept.
+pub fn set_title(path: &Path, title: &str) -> Result<()> {
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("a title can't be empty");
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let new = match ext.as_str() {
+        "mxl" => bail!("compressed MusicXML (.mxl) can't be retitled; save it as .musicxml first"),
+        "rmi" => bail!("RIFF MIDI (.rmi) files can't be retitled"),
+        _ if musicxml::is_musicxml_path(path) => {
+            let text = String::from_utf8(bytes).context("the score isn't UTF-8 text")?;
+            set_musicxml_title(&text, title)?.into_bytes()
+        }
+        _ => set_midi_title(&bytes, title)?,
+    };
+    // Written beside it, then put in its place: a failed write leaves the file as it was.
+    let tmp = path.with_extension(format!("{ext}.mpp-title"));
+    std::fs::write(&tmp, new).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::anyhow!("replacing {}: {e}", path.display())
+    })
+}
+
+/// The MIDI file with its first track's name (the title) set.
+fn set_midi_title(bytes: &[u8], title: &str) -> Result<Vec<u8>> {
+    let mut smf = Smf::parse(bytes).map_err(|e| anyhow::anyhow!("not a valid MIDI file: {e}"))?;
+    let Some(first) = smf.tracks.first_mut() else {
+        bail!("the file has no tracks");
+    };
+    let name = MetaMessage::TrackName(title.as_bytes());
+    match first
+        .iter_mut()
+        .find(|e| matches!(e.kind, TrackEventKind::Meta(MetaMessage::TrackName(_))))
+    {
+        Some(e) => e.kind = TrackEventKind::Meta(name),
+        None => first.insert(
+            0,
+            midly::TrackEvent {
+                delta: 0.into(),
+                kind: TrackEventKind::Meta(name),
+            },
+        ),
+    }
+    let mut out = Vec::new();
+    smf.write_std(&mut out)
+        .map_err(|e| anyhow::anyhow!("writing MIDI: {e}"))?;
+    Ok(out)
+}
+
+/// The score with its title set: the work title, else the movement title, else a new work
+/// title (where MusicXML puts it, first in the score).
+fn set_musicxml_title(text: &str, title: &str) -> Result<String> {
+    let escaped = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    for tag in ["work-title", "movement-title"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if let Some(a) = text.find(&open)
+            && let Some(b) = text[a..].find(&close)
+        {
+            let start = a + open.len();
+            return Ok(format!("{}{escaped}{}", &text[..start], &text[a + b..]));
+        }
+    }
+    let root = ["<score-partwise", "<score-timewise"]
+        .iter()
+        .find_map(|r| text.find(r))
+        .context("not a MusicXML score")?;
+    let end = root + text[root..].find('>').context("not a MusicXML score")? + 1;
+    let insert = if text[end..].trim_start().starts_with("<work>") {
+        // A <work> without a title: the title goes after it, as the movement title.
+        let w = end
+            + text[end..]
+                .find("</work>")
+                .context("not a MusicXML score")?
+            + 7;
+        return Ok(format!(
+            "{}<movement-title>{escaped}</movement-title>{}",
+            &text[..w],
+            &text[w..]
+        ));
+    } else {
+        format!("<work><work-title>{escaped}</work-title></work>")
+    };
+    Ok(format!("{}{insert}{}", &text[..end], &text[end..]))
+}
+
 impl Song {
     /// Loads a MIDI file, or converts a MusicXML file.
     pub fn load(path: &Path, options: &LoadOptions) -> Result<Song> {
@@ -633,6 +730,43 @@ fn unwrap_riff(bytes: &[u8]) -> &[u8] {
 mod tests {
     use super::*;
     use crate::smf_writer::{EventKind, Track, sort_track, write};
+
+    #[test]
+    fn a_new_title_is_written_into_the_file() {
+        let d = std::env::temp_dir().join(format!("mpp-title-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // A MIDI file with no name gets one; one with a name has it replaced.
+        let mut t = crate::smf_writer::Track::default();
+        t.push(0, crate::smf_writer::EventKind::Channel(vec![0x90, 60, 90]));
+        t.push(
+            480,
+            crate::smf_writer::EventKind::Channel(vec![0x80, 60, 0]),
+        );
+        let p = d.join("song.mid");
+        std::fs::write(&p, crate::smf_writer::write(&[t], 480)).unwrap();
+        let before = Song::from_smf_bytes(&std::fs::read(&p).unwrap(), "song").unwrap();
+        assert_eq!(before.title, "song");
+        set_title(&p, " First ").unwrap();
+        set_title(&p, "Second & more").unwrap();
+        let after = Song::from_smf_bytes(&std::fs::read(&p).unwrap(), "song").unwrap();
+        assert_eq!(after.title, "Second & more");
+        assert_eq!(after.messages.len(), before.messages.len());
+        assert_eq!(after.duration_us, before.duration_us);
+        assert!(set_title(&p, "  ").is_err());
+
+        // MusicXML: the work title, or a new one first in the score.
+        let x = r#"<score-partwise version="4.0"><work><work-title>Old</work-title></work><part-list/></score-partwise>"#;
+        assert_eq!(
+            set_musicxml_title(x, "A < B").unwrap(),
+            x.replace("Old", "A &lt; B")
+        );
+        let none = r#"<score-partwise version="4.0"><part-list/></score-partwise>"#;
+        assert_eq!(
+            set_musicxml_title(none, "New").unwrap(),
+            r#"<score-partwise version="4.0"><work><work-title>New</work-title></work><part-list/></score-partwise>"#
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn tempo_changes_are_applied() {

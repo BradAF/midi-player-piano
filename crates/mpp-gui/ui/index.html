@@ -9,7 +9,11 @@
 <body>
   <header>
     <div class="now">
-      <div id="title" class="title">Nothing playing</div>
+      <div class="title-row">
+        <div id="title" class="title" spellcheck="false">Nothing playing</div>
+        <button id="title-save" class="title-btn" title="Save this title into the song's file (Enter)" hidden>✓</button>
+        <button id="title-reset" class="title-btn" title="Put the title back (Escape)" hidden>↺</button>
+      </div>
       <div id="subtitle" class="subtitle">Drop MIDI files, folders or playlists here</div>
     </div>
     <div class="transport">

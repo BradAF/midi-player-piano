@@ -183,7 +183,7 @@ pub fn substitute_with_solos(
     config: &crate::config::Config,
     solos: &[crate::solo::Solo],
 ) -> Result<(Vec<u8>, Vec<String>)> {
-    if config.substitute.is_empty() && solos.is_empty() {
+    if config.substitute.is_empty() && solos.is_empty() && !config.to_keyboard {
         return Ok((bytes.to_vec(), Vec::new()));
     }
     let smf = Smf::parse(bytes).map_err(|e| anyhow!("not a valid MIDI file: {e}"))?;
@@ -285,27 +285,40 @@ pub fn substitute_with_solos(
                         .iter()
                         .find(|s| s.channel == ch && same_voice(s.asked, asked))
                         .map(|s| s.voice);
-                    let mut kinds = match solo.or_else(|| config.substitute_voice(asked)) {
-                        Some(v) => {
-                            changed[ch as usize] = true;
-                            if !used.iter().any(|u| u.0 == ch && u.1 == asked) {
-                                used.push((ch, asked, v));
+                    // A bank voice the keyboard doesn't have would be silent: its General
+                    // MIDI program instead (as a GS device plays a variation it lacks), with
+                    // that program's [substitute], if any.
+                    let fallback = (solo.is_none()
+                        && config.substitute_voice(asked).is_none()
+                        && config.bank_falls_back(asked))
+                    .then(|| {
+                        config.substitute_for(asked.program).unwrap_or(Voice {
+                            bank: Some((0, 0)),
+                            program: asked.program,
+                        })
+                    });
+                    let mut kinds =
+                        match solo.or_else(|| config.substitute_voice(asked)).or(fallback) {
+                            Some(v) => {
+                                changed[ch as usize] = true;
+                                if !used.iter().any(|u| u.0 == ch && u.1 == asked) {
+                                    used.push((ch, asked, v));
+                                }
+                                select(ch, v)
                             }
-                            select(ch, v)
-                        }
-                        None if changed[ch as usize] => {
-                            // Back to the song's own bank after a substituted voice.
-                            changed[ch as usize] = false;
-                            select(
-                                ch,
-                                Voice {
-                                    bank: Some(b),
-                                    program: program.as_int(),
-                                },
-                            )
-                        }
-                        None => vec![e.kind],
-                    };
+                            None if changed[ch as usize] => {
+                                // Back to the song's own bank after a substituted voice.
+                                changed[ch as usize] = false;
+                                select(
+                                    ch,
+                                    Voice {
+                                        bank: Some(b),
+                                        program: program.as_int(),
+                                    },
+                                )
+                            }
+                            None => vec![e.kind],
+                        };
                     out.push(TrackEvent {
                         delta: e.delta,
                         kind: kinds.remove(0),
@@ -341,6 +354,7 @@ pub fn substitute_with_solos(
             let solo = chans
                 .iter()
                 .all(|&c| solos.iter().any(|s| s.channel == c && s.voice == v));
+            let lacking = config.substitute_voice(asked).is_none() && config.bank_falls_back(asked);
             format!(
                 "{} → {} on channel{} {}{}",
                 asked.describe(),
@@ -349,6 +363,9 @@ pub fn substitute_with_solos(
                 channel_ranges(&chans),
                 if solo {
                     format!(" ({})", crate::solo::REASON)
+                } else if lacking {
+                    " (the keyboard isn't known to have that bank: its General MIDI instrument)"
+                        .to_string()
                 } else {
                     String::new()
                 }
@@ -791,6 +808,63 @@ mod tests {
                 .to_string()
                 .contains("raw message bytes")
         );
+    }
+
+    #[test]
+    fn a_bank_the_keyboard_lacks_plays_as_its_general_midi_program() {
+        // Strings in bank 8 (a GS variation), as in many GS-era files.
+        let mut t = Track::default();
+        for m in [[0xB0u8, 0, 8], [0xB0, 32, 0]] {
+            t.push(0, EventKind::Channel(m.to_vec()));
+        }
+        t.push(0, EventKind::Channel(vec![0xC0, 48]));
+        t.push(0, EventKind::Channel(vec![0x90, 60, 90]));
+        t.push(480, EventKind::Channel(vec![0x80, 60, 0]));
+        sort_track(&mut t, true);
+        let file = write(&[t], 480);
+        let chose = |cfg: &crate::config::Config| -> (Vec<u8>, Vec<String>) {
+            let (out, text) = substitute(&file, cfg).unwrap();
+            let s = crate::song::Song::from_smf_bytes(&out, "x").unwrap();
+            let msgs: Vec<Vec<u8>> = s.messages.iter().map(|m| m.msg.clone()).collect();
+            let i = msgs.iter().position(|m| m[0] == 0xC0).unwrap();
+            // The bank last selected before the program, and the program.
+            let bank = |cc: u8| {
+                msgs[..i]
+                    .iter()
+                    .rev()
+                    .find(|m| m[0] == 0xB0 && m[1] == cc)
+                    .unwrap()[2]
+            };
+            (vec![bank(0), bank(32), msgs[i][1]], text)
+        };
+        let parse = |t: &str| crate::config::parse(t).unwrap();
+
+        // No config at all: plain General MIDI Strings.
+        assert_eq!(chose(&parse("").for_keyboard()).0, [0, 0, 48]);
+        // With the program's [substitute]: the keyboard's own Strings.
+        let (sent, text) = chose(&parse("[substitute]\n49 = \"0/112/49\"\n").for_keyboard());
+        assert_eq!(sent, [0, 112, 48]);
+        assert_eq!(
+            text,
+            [
+                "bank 8/0 program 49 → bank 0/112 program 49 on channel 1 (the keyboard isn't known \
+              to have that bank: its General MIDI instrument)"
+            ]
+        );
+        // As written: asked for, or the keyboard is known to have it, or not a keyboard.
+        assert_eq!(
+            chose(&parse("[defaults]\nsong_banks = \"as-written\"\n").for_keyboard()).0,
+            [8, 0, 48]
+        );
+        assert_eq!(
+            chose(&parse("[voices]\nstrings = \"8/0/49\"\n").for_keyboard()).0,
+            [8, 0, 48]
+        );
+        assert_eq!(
+            chose(&parse("").for_keyboard().without_keyboard()).0,
+            [8, 0, 48]
+        );
+        assert_eq!(chose(&parse("")).0, [8, 0, 48]);
     }
 
     #[test]
