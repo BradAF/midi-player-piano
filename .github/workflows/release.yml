@@ -1,69 +1,149 @@
-# Releases for macOS, Windows and Linux. For a pushed version tag (v1.2.3) it makes one draft
-# GitHub release holding:
+# Builds for macOS, Windows and Linux:
 #   - the app's installers: macOS .dmg (Apple silicon and Intel in one), Windows .msi and
 #     setup .exe, Linux .deb, .rpm and .AppImage;
 #   - the `mpp` command: mpp-macos.zip (both kinds of Mac), mpp-windows-x64.zip,
 #     mpp-linux-x64.tar.gz;
 #   - SHA256SUMS.txt, a checksum for each file.
-# A maintainer checks the draft and publishes it. Started by hand instead (Actions → Release →
-# Run workflow), it builds everything and keeps it with the run, without a release.
+#
+# - A pushed version tag (v1.2.3) puts them in a draft release, which a maintainer checks and
+#   publishes. The tag must match the version in Cargo.toml and tauri.conf.json.
+# - Every change to main, once CI has passed on it, replaces the "Latest build" pre-release: a
+#   development build to try before tagging, versioned toward the next release (0.1.2-dev.15,
+#   15 being the run). The update check ignores pre-releases.
+# - Started by hand (Actions → Release → Run workflow), it builds everything and keeps it with
+#   the run, without a release.
 #
 # Signing: the keys live only in this repository's "release" environment (Settings →
-# Environments), never in the code. This workflow runs only for a pushed version tag or a
-# maintainer starting it, never for pull requests, so code from a fork can't reach them. Give
-# the environment required reviewers so only maintainers can let it run. Without the keys it
-# still builds, unsigned. See docs/RELEASING.md.
+# Environments), limited to main and v* tags, never in the code. Pull requests never run this
+# workflow, and builds after CI only for commits pushed to this repository's main, so code
+# from a fork can't reach the keys. Without them it still builds, unsigned. See
+# docs/RELEASING.md.
 
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # One latest build at a time; a newer change to main replaces a waiting one.
+  group: release-${{ github.event_name == 'workflow_run' && 'latest-build' || github.ref }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  # A release only for a version tag.
-  TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+  # The commit to build: the one CI passed, for a latest build.
+  COMMIT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
-  draft:
-    name: Draft release
-    if: github.ref_type == 'tag'
+  prepare:
+    name: Prepare the release
+    # workflow_run jobs can read secrets, so only commits pushed to this repository's main
+    # branch, never a pull request (including one from a fork whose branch is also called main).
+    if: >-
+      github.ref_type == 'tag' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
-      id: ${{ steps.draft.outputs.id }}
+      id: ${{ steps.release.outputs.id }}
+      # The release's tag while the files are uploaded (a latest build's draft has its own).
+      tag: ${{ steps.release.outputs.tag }}
+      # A latest build's version, and the numeric one Windows installers need; empty for a tag.
+      version: ${{ steps.version.outputs.version }}
+      wix: ${{ steps.version.outputs.wix }}
     steps:
-      - id: draft
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      # The app reports the version it was built with, and the update check compares it with
+      # the tag of the latest release: a tag that didn't match would make a release that keeps
+      # offering itself as an update, or never sees one.
+      - id: version
+        name: The version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-        # Reuses the draft if the workflow runs again for the same tag.
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
-          id=$(gh api "repos/$REPO/releases" --paginate \
-                 --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
-          if [ -z "$id" ]; then
+          cargo=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          tauri=$(jq -r .version crates/mpp-gui/tauri.conf.json)
+          if [ -n "$TAG" ]; then
+            want="${TAG#v}"
+            echo "Tag $TAG; Cargo.toml $cargo; tauri.conf.json $tauri"
+            if [ "$cargo" != "$want" ] || [ "$tauri" != "$want" ]; then
+              echo "::error::Tag $TAG doesn't match the version in Cargo.toml ($cargo) and crates/mpp-gui/tauri.conf.json ($tauri). Set both to $want, merge, and tag again (docs/RELEASING.md)."
+              exit 1
+            fi
+            exit 0
+          fi
+          # Toward the next release: the version in Cargo.toml if it's newer than the latest
+          # published release, otherwise the release after that one.
+          latest=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          latest="${latest#v}"
+          newest=$(printf '%s\n%s\n' "$latest" "$cargo" | sort -V | tail -1)
+          if [ -z "$latest" ] || { [ "$cargo" != "$latest" ] && [ "$newest" = "$cargo" ]; }; then
+            next="$cargo"
+          else
+            IFS=. read -r major minor patch <<< "$latest"
+            next="$major.$minor.$((patch + 1))"
+          fi
+          n=$((GITHUB_RUN_NUMBER % 65536))
+          echo "Latest release ${latest:-none}; Cargo.toml $cargo; this build $next-dev.$n"
+          {
+            echo "version=$next-dev.$n"
+            echo "wix=$next.$n"
+          } >> "$GITHUB_OUTPUT"
+      - id: release
+        name: A draft to upload to
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -n "$TAG" ]; then
+            # Reuses the draft if the workflow runs again for the same tag.
+            id=$(gh api "repos/$REPO/releases" --paginate \
+                   --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
+            if [ -z "$id" ]; then
+              id=$(gh api "repos/$REPO/releases" -X POST -f tag_name="$TAG" \
+                     -f name="MIDI Player Piano $TAG" -F draft=true \
+                     -f body="Installers and the \`mpp\` command for macOS, Windows and Linux. SHA256SUMS.txt has a checksum for each file." \
+                     --jq .id)
+            fi
+          else
+            # A draft under a tag of its own until everything is uploaded; then it replaces
+            # the latest build (the finish job).
+            TAG="latest-build-$GITHUB_RUN_NUMBER"
             id=$(gh api "repos/$REPO/releases" -X POST -f tag_name="$TAG" \
-                   -f name="MIDI Player Piano $TAG" -F draft=true \
-                   -f body="Installers and the \`mpp\` command for macOS, Windows and Linux. SHA256SUMS.txt has a checksum for each file." \
+                   -f target_commitish="$COMMIT" -f name="Latest build ($VERSION)" -F draft=true \
+                   -f body="A development build of ${COMMIT:0:7}, made after each change to main once its tests pass: for trying changes before they're released. Not a release; the update check ignores it. SHA256SUMS.txt has a checksum for each file." \
                    --jq .id)
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   app:
     name: App (${{ matrix.name }})
-    needs: draft
-    # Runs without a draft too, when started by hand.
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    needs: prepare
+    # Without a release too, when started by hand.
+    if: >-
+      !cancelled() && (needs.prepare.result == 'success' ||
+      (needs.prepare.result == 'skipped' && github.event_name == 'workflow_dispatch'))
     environment: release
     permissions:
       contents: write # to upload to the draft release
@@ -86,7 +166,22 @@ jobs:
       # Third-party actions are pinned to exact commits: this job can see the signing keys.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.COMMIT }}
           persist-credentials: false
+      # A latest build reports its development version (0.1.2-dev.15): the app and the mpp
+      # command (MPP_BUILD_VERSION), and the installers; Windows installers take numbers only.
+      - name: Development version
+        if: needs.prepare.outputs.version != ''
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          WIX: ${{ needs.prepare.outputs.wix }}
+        run: |
+          conf=crates/mpp-gui/tauri.conf.json
+          jq --arg v "$VERSION" --arg w "$WIX" '.version = $v | .bundle.windows.wix.version = $w' \
+            "$conf" > "$RUNNER_TEMP/tauri.conf.json"
+          mv "$RUNNER_TEMP/tauri.conf.json" "$conf"
+          echo "MPP_BUILD_VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -156,7 +251,7 @@ jobs:
           projectPath: crates/mpp-gui
           tauriScript: cargo tauri
           args: ${{ matrix.args }} ${{ env.SIGNING_ARGS }}
-          releaseId: ${{ needs.draft.outputs.id }}
+          releaseId: ${{ needs.prepare.outputs.id }}
 
       # Tauri notarizes the app but not the disk image around it, and Gatekeeper checks the
       # disk image first when a downloaded one is opened. So the .dmg is notarized and
@@ -165,6 +260,7 @@ jobs:
         if: runner.os == 'macOS' && env.APPLE_API_KEY != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE: ${{ needs.prepare.outputs.tag }}
         run: |
           shopt -s nullglob
           dmgs=(target/universal-apple-darwin/release/bundle/dmg/*.dmg)
@@ -174,11 +270,11 @@ jobs:
             --issuer "$APPLE_API_ISSUER" --wait --timeout 30m
           xcrun stapler staple "$dmg"
           spctl -a -t open --context context:primary-signature -vv "$dmg"
-          if [ -n "$TAG" ]; then
+          if [ -n "$RELEASE" ]; then
             # Under the name GitHub gave Tauri's upload (spaces become dots), to replace it.
             name="${dmg##*/}"
             cp "$dmg" "$RUNNER_TEMP/${name// /.}"
-            gh release upload "$TAG" "$RUNNER_TEMP/${name// /.}" --clobber --repo "${{ github.repository }}"
+            gh release upload "$RELEASE" "$RUNNER_TEMP/${name// /.}" --clobber --repo "${{ github.repository }}"
           fi
 
       # Kept with the run as well (the only copy for runs started by hand).
@@ -192,8 +288,10 @@ jobs:
 
   cli:
     name: mpp command (${{ matrix.name }})
-    needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    needs: prepare
+    if: >-
+      !cancelled() && (needs.prepare.result == 'success' ||
+      (needs.prepare.result == 'skipped' && github.event_name == 'workflow_dispatch'))
     environment: release
     permissions:
       contents: write # to upload to the draft release
@@ -215,7 +313,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.COMMIT }}
           persist-credentials: false
+      # A latest build reports its development version (0.1.2-dev.15): the app and the mpp
+      # command (MPP_BUILD_VERSION), and the installers; Windows installers take numbers only.
+      - name: Development version
+        if: needs.prepare.outputs.version != ''
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          WIX: ${{ needs.prepare.outputs.wix }}
+        run: |
+          conf=crates/mpp-gui/tauri.conf.json
+          jq --arg v "$VERSION" --arg w "$WIX" '.version = $v | .bundle.windows.wix.version = $w' \
+            "$conf" > "$RUNNER_TEMP/tauri.conf.json"
+          mv "$RUNNER_TEMP/tauri.conf.json" "$conf"
+          echo "MPP_BUILD_VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -319,11 +432,12 @@ jobs:
           esac
 
       - name: Upload to the draft release
-        if: env.TAG != ''
+        if: needs.prepare.outputs.tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$TAG" "${{ matrix.file }}" --clobber --repo "${{ github.repository }}"
+          RELEASE: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$RELEASE" "${{ matrix.file }}" --clobber --repo "${{ github.repository }}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -333,8 +447,8 @@ jobs:
 
   checksums:
     name: Checksums
-    needs: [draft, app, cli]
-    if: github.ref_type == 'tag'
+    needs: [prepare, app, cli]
+    if: needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -342,10 +456,34 @@ jobs:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          RELEASE: ${{ needs.prepare.outputs.tag }}
         run: |
           mkdir assets && cd assets
-          gh release download "$TAG" --repo "$REPO" --skip-existing
+          gh release download "$RELEASE" --repo "$REPO" --skip-existing
           rm -f SHA256SUMS.txt
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --clobber --repo "$REPO"
+          gh release upload "$RELEASE" SHA256SUMS.txt --clobber --repo "$REPO"
+
+  finish:
+    name: Replace the latest build
+    needs: [prepare, checksums]
+    if: github.event_name == 'workflow_run' && needs.checksums.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ID: ${{ needs.prepare.outputs.id }}
+        # The previous latest build goes (and any left by a failed run), then this one takes
+        # its place as a pre-release, under the tag latest-build on the commit it was built from.
+        run: |
+          gh api "repos/$REPO/releases" --paginate \
+            --jq ".[] | select((.tag_name == \"latest-build\" or (.tag_name | startswith(\"latest-build-\"))) and .id != $ID) | .id" |
+            while read -r old; do gh api -X DELETE "repos/$REPO/releases/$old"; done
+          gh api -X DELETE "repos/$REPO/git/refs/tags/latest-build" 2>/dev/null || true
+          gh api -X PATCH "repos/$REPO/releases/$ID" -f tag_name=latest-build \
+            -f target_commitish="$COMMIT" -F draft=false -F prerelease=true -f make_latest=false \
+            --jq .html_url

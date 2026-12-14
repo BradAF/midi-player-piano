@@ -27,7 +27,7 @@ use mpp_core::{gm, ports, soundfonts, synth};
 #[derive(Parser)]
 #[command(
     name = "mpp",
-    version,
+    version = mpp_core::updates::CURRENT,
     about = "MIDI Player Piano: play MIDI files and sheet music on your keyboard, record what it plays, and turn sheet music into MIDI."
 )]
 struct Cli {

@@ -15,9 +15,20 @@ With `SHA256SUMS.txt`, a checksum for every file.
 
 1. Set the version in `Cargo.toml` (`[workspace.package] version`) and
    `crates/mpp-gui/tauri.conf.json` (`version`), and merge that.
-2. Tag `main` and push the tag: `git tag v1.2.0 && git push origin v1.2.0`.
-3. When the workflow finishes, check the draft release, write the notes and publish it. The
-   app's update check sees only published releases.
+2. Tag `main` and push the tag: `git tag v1.2.0 && git push origin v1.2.0`. The workflow
+   stops if the tag doesn't match both versions from step 1.
+3. When the workflow finishes, open the draft under **Releases** (it already holds every
+   file), check it, write the notes and publish it: **Edit → Publish release**. Don't make a
+   new release from the tag on the website: it would be a second, empty one. The app's update
+   check sees only published releases.
+
+## Latest build
+
+After every change to `main` passes CI, the same workflow builds everything again, signed, and
+replaces the **Latest build** pre-release with it: a development build to try before tagging.
+It's versioned toward the next release (for example `0.1.2-dev.15`, 15 being the workflow
+run), so the app shows which build it is, and the update check calls the next release newer.
+The update check never offers a pre-release.
 
 **Actions → Release → Run workflow** builds everything without a release, keeping the files
 with the run.
