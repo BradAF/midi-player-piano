@@ -150,8 +150,8 @@ impl<'a> Model<'a> {
             note_track: [None; 16],
         };
         let mut time_sig = None;
-        // Each channel's instrument: the one its first note plays on (see gm::FirstVoices).
-        let mut voices = crate::gm::FirstVoices::<u8>::default();
+        // The instruments each channel plays (see gm::Voices).
+        let mut voices = crate::gm::Voices::<u8>::default();
         for (ti, track) in smf.tracks.iter().enumerate() {
             let mut out = Vec::new();
             let mut tick = 0u64;
@@ -166,7 +166,6 @@ impl<'a> Model<'a> {
                                 open.entry((ch, key.as_int()))
                                     .or_default()
                                     .push((tick, vel.as_int()));
-                                voices.note(ch, tick);
                                 m.note_track[ch as usize].get_or_insert(ti);
                                 continue;
                             }
@@ -230,7 +229,10 @@ impl<'a> Model<'a> {
             }
             m.tracks.push(out);
         }
-        m.program = std::array::from_fn(|c| voices.get(c as u8));
+        for n in &m.notes {
+            voices.note(n.ch, n.start, n.end);
+        }
+        m.program = std::array::from_fn(|c| voices.main(c as u8));
         m.tempo.sort_by_key(|t| t.0);
         if m.tempo.first().is_none_or(|t| t.0 > 0) {
             m.tempo.insert(0, (0, 500_000));

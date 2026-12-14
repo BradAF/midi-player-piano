@@ -253,8 +253,8 @@ impl SongView {
         let slot = |c: u8| [7u8, 10, 91, 93].iter().position(|&x| x == c);
         let mut open: BTreeMap<(u8, u8), Vec<(u64, u8)>> = BTreeMap::new();
         let mut bank = [(0u8, 0u8); 16];
-        // Each channel's instrument: the one its first note plays on (see gm::FirstVoices).
-        let mut voices = gm::FirstVoices::<Voice>::default();
+        // The instruments each channel plays (see gm::Voices).
+        let mut voices = gm::Voices::<Voice>::default();
         let mut count = [0usize; 16];
         for m in &song.messages {
             let (Some(&status), Some(&d1)) = (m.msg.first(), m.msg.get(1)) else {
@@ -266,7 +266,6 @@ impl SongView {
                 0x90 if d2 > 0 => {
                     open.entry((ch, d1)).or_default().push((m.at_us, d2));
                     count[ch as usize] += 1;
-                    voices.note(ch, m.at_us);
                     at_first[ch as usize].get_or_insert(cc[ch as usize]);
                 }
                 0x80 | 0x90 => {
@@ -316,10 +315,13 @@ impl SongView {
             }
         }
         notes.sort_by_key(|n| (n.start_us, n.channel, n.key));
+        for n in &notes {
+            voices.note(n.channel, n.start_us, n.end_us);
+        }
         let channels = (0..16u8)
             .filter(|&c| count[c as usize] > 0 || mix.channels[c as usize].muted)
             .map(|c| {
-                let v = voices.get(c);
+                let v = voices.main(c);
                 let program = v.map_or(0, |v| v.program);
                 ChannelView {
                     channel: c,
