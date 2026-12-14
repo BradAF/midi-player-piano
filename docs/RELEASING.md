@@ -15,7 +15,8 @@ With `SHA256SUMS.txt`, a checksum for every file.
 
 1. Set the version in `Cargo.toml` (`[workspace.package] version`) and
    `crates/mpp-gui/tauri.conf.json` (`version`), and merge that.
-2. Tag `main` and push the tag: `git tag v1.2.0 && git push origin v1.2.0`.
+2. Tag `main` and push the tag: `git tag v1.2.0 && git push origin v1.2.0`. The workflow
+   stops if the tag doesn't match both versions from step 1.
 3. When the workflow finishes, check the draft release, write the notes and publish it. The
    app's update check sees only published releases.
 

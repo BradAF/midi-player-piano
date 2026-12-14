@@ -43,6 +43,22 @@ jobs:
     outputs:
       id: ${{ steps.draft.outputs.id }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The app reports the version it was built with (Cargo.toml), and the update check
+      # compares it with the tag of the latest release: a tag that doesn't match would make a
+      # build that keeps offering itself as an update, or never sees one.
+      - name: The tag matches the version
+        run: |
+          cargo=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          tauri=$(jq -r .version crates/mpp-gui/tauri.conf.json)
+          want="${TAG#v}"
+          echo "Tag $TAG; Cargo.toml $cargo; tauri.conf.json $tauri"
+          if [ "$cargo" != "$want" ] || [ "$tauri" != "$want" ]; then
+            echo "::error::Tag $TAG doesn't match the version in Cargo.toml ($cargo) and crates/mpp-gui/tauri.conf.json ($tauri). Set both to $want, merge, and tag again (docs/RELEASING.md)."
+            exit 1
+          fi
       - id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
