@@ -1,0 +1,55 @@
+# Runs a Release run's failed jobs again when they failed only because no hosted runner was
+# free ("The job was not acquired by Runner", most often on macOS): what "Re-run failed jobs"
+# does by hand. Up to three attempts in all; the Release workflow uses an Intel Mac for its
+# macOS jobs on the third. A job that ran and failed (a build error, a test) isn't retried,
+# and neither is a run that was cancelled.
+#
+# It only reads the run's jobs and asks GitHub to re-run them: no code is checked out here.
+
+name: Retry release
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write # to re-run the failed jobs
+
+jobs:
+  retry:
+    name: Retry jobs that got no runner
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3 &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          # The jobs that didn't succeed in this attempt (skipped ones only follow from them).
+          failed=$(gh api "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --paginate \
+                     --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id)\t\(.name)"')
+          if [ -z "$failed" ]; then
+            echo "No failed jobs."
+            exit 0
+          fi
+          unstarted=0
+          while IFS=$'\t' read -r job name; do
+            notes=$(gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message')
+            if grep -q "not acquired by Runner" <<< "$notes"; then
+              echo "$name: got no runner."
+              unstarted=$((unstarted + 1))
+            else
+              echo "$name: failed while running."
+              echo "::notice::Not retrying: $name failed while running, which a retry won't fix."
+              exit 0
+            fi
+          done <<< "$failed"
+          echo "::notice::Attempt $ATTEMPT: $unstarted job(s) got no runner. Running them again (attempt $((ATTEMPT + 1)) of 3)."
+          gh run rerun "$RUN" --failed --repo "$REPO"

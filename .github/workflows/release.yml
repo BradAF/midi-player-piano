@@ -10,6 +10,9 @@
 # - Every change to main, once CI has passed on it, replaces the "Latest build" pre-release: a
 #   development build to try before tagging, versioned toward the next release (0.1.2-dev.15,
 #   15 being the run). The update check ignores pre-releases.
+# - A commit with a version tag is built once: a latest build of it stops, or is cancelled by
+#   the release. Jobs that get no runner are retried (retry-release.yml), the third time on an
+#   Intel Mac.
 # - Started by hand (Actions → Release → Run workflow), it builds everything and keeps it with
 #   the run, without a release.
 #
@@ -57,7 +60,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write # to cancel a latest build of the commit being released
     outputs:
+      # A latest build of a commit that has a version tag: the release builds it instead.
+      skip: ${{ steps.released.outputs.skip }}
       id: ${{ steps.release.outputs.id }}
       # The release's tag while the files are uploaded (a latest build's draft has its own).
       tag: ${{ steps.release.outputs.tag }}
@@ -69,10 +75,43 @@ jobs:
         with:
           ref: ${{ env.COMMIT }}
           persist-credentials: false
+      # A release and a latest build of the same commit would build it twice, competing for
+      # the few hosted Macs. Whichever starts second gives way: a latest build of a commit
+      # with a version tag stops here, and a release cancels a latest build already running.
+      - id: released
+        name: Released already?
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          if [ -z "$TAG" ]; then
+            # Tags as "<commit> refs/tags/v1.2.3" (and "^{}" lines for annotated tags).
+            tags=$(git ls-remote --tags "https://github.com/$REPO" 'refs/tags/v*' |
+                     awk -v c="$COMMIT" '$1 == c { sub("refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2 }' |
+                     sort -u | paste -sd, -)
+            if [ -n "$tags" ]; then
+              echo "::notice::${COMMIT:0:7} is being released as $tags, which builds it: no latest build."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          for status in queued in_progress waiting pending requested; do
+            gh api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_run&status=$status&head_sha=$COMMIT" \
+              --jq '.workflow_runs[] | "\(.id) \(.run_number)"'
+          done | sort -u | while read -r run number; do
+            echo "::notice::Cancelling the latest build of ${COMMIT:0:7} (run $number): this release builds it."
+            gh api -X POST "repos/$REPO/actions/runs/$run/cancel" || true
+            # Its unfinished draft goes too.
+            gh api "repos/$REPO/releases" --paginate \
+              --jq ".[] | select(.draft and .tag_name == \"latest-build-$number\") | .id" |
+              while read -r id; do gh api -X DELETE "repos/$REPO/releases/$id"; done
+          done
       # The app reports the version it was built with, and the update check compares it with
       # the tag of the latest release: a tag that didn't match would make a release that keeps
       # offering itself as an update, or never sees one.
       - id: version
+        if: steps.released.outputs.skip != 'true'
         name: The version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -110,6 +149,7 @@ jobs:
             echo "wix=$next.$n"
           } >> "$GITHUB_OUTPUT"
       - id: release
+        if: steps.released.outputs.skip != 'true'
         name: A draft to upload to
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -144,7 +184,8 @@ jobs:
     needs: prepare
     # Without a release too, when started by hand.
     if: >-
-      !cancelled() && (needs.prepare.result == 'success' ||
+      !cancelled() && needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.result == 'success' ||
       (needs.prepare.result == 'skipped' && github.event_name == 'workflow_dispatch'))
     environment: release
     permissions:
@@ -162,7 +203,11 @@ jobs:
           - name: Linux
             os: ubuntu-22.04
             args: ""
-    runs-on: ${{ matrix.os }}
+    # Hosted Apple-silicon Macs are sometimes all busy, and the job fails unstarted ("not
+    # acquired by Runner"). From the third attempt (Re-run failed jobs, twice), the Mac jobs
+    # use an Intel Mac instead, a separate pool; it builds the same app for both kinds of Mac.
+    # GitHub plans to retire its Intel Macs in 2027.
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(github.run_attempt) >= 3 && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 60
     steps:
       # Third-party actions are pinned to exact commits: this job can see the signing keys.
@@ -292,7 +337,8 @@ jobs:
     name: mpp command (${{ matrix.name }})
     needs: prepare
     if: >-
-      !cancelled() && (needs.prepare.result == 'success' ||
+      !cancelled() && needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.result == 'success' ||
       (needs.prepare.result == 'skipped' && github.event_name == 'workflow_dispatch'))
     environment: release
     permissions:
@@ -310,7 +356,11 @@ jobs:
           - name: Linux
             os: ubuntu-22.04 # an older glibc, so it runs on older distributions too
             file: mpp-linux-x64.tar.gz
-    runs-on: ${{ matrix.os }}
+    # Hosted Apple-silicon Macs are sometimes all busy, and the job fails unstarted ("not
+    # acquired by Runner"). From the third attempt (Re-run failed jobs, twice), the Mac jobs
+    # use an Intel Mac instead, a separate pool; it builds the same app for both kinds of Mac.
+    # GitHub plans to retire its Intel Macs in 2027.
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(github.run_attempt) >= 3 && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

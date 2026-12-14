@@ -38,6 +38,18 @@ It's versioned toward the next release (for example `0.1.2-dev.15`, 15 being the
 run), so the app shows which build it is, and the update check calls the next release newer.
 The update check never offers a pre-release.
 
+A commit with a version tag isn't built twice: a latest build of it stops at the start, and a
+release cancels a latest build of the same commit that's already running. Tagging soon after
+merging therefore doesn't compete for Macs.
+
+## When a job gets no runner
+
+GitHub's hosted Macs are sometimes all busy, and a job fails without starting: "The job was
+not acquired by Runner". The **Retry release** workflow then runs the failed jobs again, up to
+three attempts in all, and the third uses an Intel Mac, which comes from a separate pool and builds
+the same app. A job that ran and failed, such as a build error, isn't retried. After three
+attempts, **Re-run failed jobs** on the run starts more by hand, still on an Intel Mac.
+
 **Actions → Release → Run workflow** builds everything without a release, keeping the files
 with the run.
 
