@@ -20,6 +20,14 @@ With `SHA256SUMS.txt`, a checksum for every file.
 3. When the workflow finishes, check the draft release, write the notes and publish it. The
    app's update check sees only published releases.
 
+## Latest build
+
+After every change to `main` passes CI, the same workflow builds everything again, signed, and
+replaces the **Latest build** pre-release with it: a development build to try before tagging.
+It's versioned toward the next release (for example `0.1.2-dev.15`, 15 being the workflow
+run), so the app shows which build it is, and the update check calls the next release newer.
+The update check never offers a pre-release.
+
 **Actions → Release → Run workflow** builds everything without a release, keeping the files
 with the run.
 

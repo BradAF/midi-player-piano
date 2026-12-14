@@ -7,8 +7,12 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::Config;
 
-/// This program's version.
-pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// This program's version: the one in Cargo.toml, or a development build's (0.1.2-dev.15), set
+/// by the Release workflow through `MPP_BUILD_VERSION` when it's built.
+pub const CURRENT: &str = match option_env!("MPP_BUILD_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// Where releases are published. GitHub's "latest release" skips drafts and pre-releases.
 /// `[updates] url` in the config file overrides it.
@@ -117,7 +121,7 @@ pub fn check(url: &str) -> Result<Check> {
     let out = std::process::Command::new("curl")
         .args(["-sSL", "--max-time", "15", "-w", "\n%{http_code}"])
         .args(["-H", "Accept: application/vnd.github+json"])
-        .args(["-A", concat!("mpp/", env!("CARGO_PKG_VERSION"))])
+        .args(["-A", &format!("mpp/{CURRENT}")])
         .arg(url)
         .output()
         .map_err(|e| anyhow!("couldn't run curl to check for updates: {e}"))?;
@@ -157,6 +161,9 @@ mod tests {
         );
         assert!(!is_newer("1.0.0-beta.2", "1.0.0"));
         assert!(!is_newer("nonsense", "0.1.0"));
+        // A latest build works toward the next release: newer than the last, older than the next.
+        assert!(!is_newer("0.1.1", "0.1.2-dev.15"));
+        assert!(is_newer("0.1.2", "0.1.2-dev.15"));
     }
 
     #[test]
