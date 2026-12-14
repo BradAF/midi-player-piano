@@ -17,8 +17,10 @@ With `SHA256SUMS.txt`, a checksum for every file.
    `crates/mpp-gui/tauri.conf.json` (`version`), and merge that.
 2. Tag `main` and push the tag: `git tag v1.2.0 && git push origin v1.2.0`. The workflow
    stops if the tag doesn't match both versions from step 1.
-3. When the workflow finishes, check the draft release, write the notes and publish it. The
-   app's update check sees only published releases.
+3. When the workflow finishes, open the draft under **Releases** (it already holds every
+   file), check it, write the notes and publish it: **Edit → Publish release**. Don't make a
+   new release from the tag on the website: it would be a second, empty one. The app's update
+   check sees only published releases.
 
 ## Latest build
 
