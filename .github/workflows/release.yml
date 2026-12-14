@@ -287,7 +287,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          cp README.md LICENSE out/
+          cp README.md docs/GUIDE.md LICENSE out/
           cd out
           case "${{ matrix.file }}" in
             *.zip) if [ "$RUNNER_OS" = Windows ]; then 7z a "../${{ matrix.file }}" . >/dev/null

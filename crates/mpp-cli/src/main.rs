@@ -227,7 +227,7 @@ struct PerformArgs {
     /// Play it like a pianist: every part on the piano (choose which piano with -i), drums left
     /// out, with a pianist's touch: melody brought out, accents, phrasing, rolled chords,
     /// pedalling, legato and a slower ending. Optionally --pianist=gentle (0.6), =strong (1.5) or
-    /// 0–3: scales how strongly the rules apply (see the README's "Strength").
+    /// 0–3: scales how strongly the rules apply (see "Strength" in docs/GUIDE.md).
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "normal", value_name = "STRENGTH")]
     pianist: Option<String>,
     /// Play it like live musicians: a piece for piano alone is played by one pianist (as with
@@ -235,7 +235,7 @@ struct PerformArgs {
     /// instrument is played (strings bow and swell with vibrato, winds and brass breathe,
     /// guitars strum, piano pedals, drums stay tight), together under one conductor, seated in
     /// a hall. Optionally --live=gentle (0.6), =strong (1.5) or 0–3: scales how strongly the
-    /// rules apply (see the README's "Strength").
+    /// rules apply (see "Strength" in docs/GUIDE.md).
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "normal", value_name = "STRENGTH")]
     live: Option<String>,
     /// Another take of --pianist or --live, different in its small details (1, 2, 3...).

@@ -1,7 +1,7 @@
 # Questions and answers
 
 Answers to questions that came up while building and using MIDI Player Piano, grouped by
-topic. The [README](../README.md) explains how to use each feature; this page explains *why*
+topic. The [user guide](GUIDE.md) explains how to use each feature; this page explains *why*
 things work the way they do. [What "Changes made" means](CHANGES-MADE.md) gives the exact
 numbers behind each line of a song's list of changes.
 
@@ -35,7 +35,7 @@ must turn them into sound.
 Yes, with the built-in synth, on macOS, Windows and Linux. Install a SoundFont once with
 `mpp soundfont install`. After that, `mpp` plays through the computer's speakers whenever no
 MIDI device is connected, or when you ask with `--port synth`. See
-[No keyboard: the built-in synth](../README.md#no-keyboard-the-built-in-synth).
+[No keyboard: the built-in synth](GUIDE.md#no-keyboard-the-built-in-synth).
 
 Other synthesizers that appear as MIDI ports work too:
 - **Windows:** the **Microsoft GS Wavetable Synth** port (`--port "Microsoft GS"`).
@@ -197,7 +197,7 @@ moment. Messages at the same moment apply in track order, so 64 wins.
 For a lone melody: a flute theme, a sax solo in a ballad, a trumpet line over the band. The
 samples have natural vibrato and breath built in. In harmony or a section, each note wavers on
 its own and together they sound out of tune, and short stabs give the vibrato no time to come
-in. That's what `[solo]` decides for you: see the README's config section. On the test songs,
+in. That's what `[solo]` decides for you: see the user guide's config section. On the test songs,
 it picks the flute in *Celes' Theme* and the trumpet in the *FF6 Opening Theme*, and correctly
 leaves the two *Tubthumping* trumpets (which always play together) and the *Opening Theme*'s
 two flutes (which double each other) on the ordinary voices.
@@ -246,10 +246,10 @@ note at a time, with a warning for notes below the viola's lowest C. The line is
 even when the piano's two hands share one channel, the left hand's notes under a held melody
 note, and bass notes filling the melody's rests, are left out. It's a good guess rather than a
 certainty, so it's worth a player's look; the summary says how many notes were left out. The same goes for the
-other instruments in the README's table, including transposing ones: a B♭ clarinet or trumpet
+other instruments in the user guide's table, including transposing ones: a B♭ clarinet or trumpet
 part is written a whole step higher than it sounds, in its own key, as those players read.
 Instruments without standard notation rules (sections, choirs, synths, some folk instruments)
-are written at sounding pitch as before; the README lists them.
+are written at sounding pitch as before; the user guide lists them.
 
 ### Why doesn't `--pianist` or `--live` apply to sheet music?
 
@@ -257,7 +257,7 @@ Sheet music is the instructions; `--pianist` and `--live` imitate how a player i
 them. Written into notation, a performance becomes notes 18 ms early, rolled chords as
 separate offset notes, and odd lengths from the legato: messier to read, not more expressive.
 What notation can say, the transcription writes from the file itself: dynamics from how
-loudly the notes are played, and pedal marks from the sustain pedal (see the README's "MIDI →
+loudly the notes are played, and pedal marks from the sustain pedal (see the user guide's "MIDI →
 sheet music"). Slurs and staccato aren't written: in a MIDI file, how long a note sounds
 depends as much on the player's habits as on intent.
 
@@ -298,7 +298,7 @@ Partly. `[voices]`, `[defaults]` and `[soundfont]` apply. `[substitute]`, `[solo
 `[effects]` don't: voice numbers like `0/112/1` are the keyboard's own, and a SoundFont has its
 own banks. The synth plays standard General MIDI. A keyboard voice asked for directly (`-i
 0/112/1`) plays the General MIDI instrument with the same program number, here the piano.
-Separate sections for each device are on the [to do](TODO.md) list.
+Separate sections for each device may come later.
 
 ## Channels
 
@@ -458,7 +458,7 @@ The play info now shows the values, for example
 ### What does the strength (`gentle`, `strong`, 0–3) do?
 
 It scales how large every effect is, in both modes; the mode decides which rules apply. The
-README's [Strength](../README.md#strength) section has the table of values. 0 flattens the
+user guide's [Strength](GUIDE.md#strength) section has the table of values. 0 flattens the
 shaping but keeps pedal, reverb, seating and the held final chord; use `--rules -pedal` to switch
 something off.
 
@@ -536,8 +536,7 @@ settle back.
 
 ### Why is there no `--epic`?
 
-It was discussed (an orchestral, film-score version) and left out for now. It's in the
-[to do](TODO.md) list.
+It was discussed (an orchestral, film-score version) and left out for now; it may come later.
 
 ## Sheet music
 
@@ -575,9 +574,8 @@ changed between runs. Ties now go to the lower channel, and every performance is
 
 ## Not done yet
 
-See [TODO.md](TODO.md):
-- **Built-in synthesizer:** play through the speakers and save `.wav`; per-device config
-  sections.
+Ideas for later:
+- **Built-in synthesizer:** per-device config sections.
 - **Defaults:** possibly more for `--live`.
 - **`--epic`.**
 - **Song memory:** transferring songs to and from the keyboard's flash memory. Yamaha's
