@@ -4349,8 +4349,14 @@ mod tests {
                     "seed {seed} {style:?}: not repeatable"
                 );
                 if before > 0 {
+                    // Only fewer parts at once leaves notes out, and never all of them.
+                    assert!(pitched(&a.smf) > 0, "seed {seed} {style:?}: silent");
+                    let all = ArrangeOptions {
+                        max_parts: crate::arrange::MaxParts::All,
+                        ..o.clone()
+                    };
                     assert!(
-                        pitched(&a.smf) >= before,
+                        pitched(&arrange(&song, &all).unwrap().smf) >= before,
                         "seed {seed} {style:?}: notes lost"
                     );
                 }
@@ -4362,7 +4368,7 @@ mod tests {
                     },
                 )
                 .unwrap_or_else(|e| panic!("seed {seed} {style:?} + live: {e}"));
-                let timed = crate::arrange::finish(&live.smf, &o)
+                let timed = crate::arrange::finish(&live.smf, &o, &a.softer)
                     .unwrap_or_else(|e| panic!("seed {seed} {style:?} tempo: {e}"))
                     .smf;
                 let n = normalize(

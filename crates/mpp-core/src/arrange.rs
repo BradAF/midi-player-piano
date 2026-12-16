@@ -7,6 +7,8 @@
 //! - **Lo-fi:** a lo-fi beats version: a relaxed 70–90 BPM, swung timing, electric piano,
 //!   seventh chords, a soft boom-bap drum pattern, a bass line if the song has none, a slight
 //!   tape wobble in pitch, and a lower register.
+//! - **Both** keep the tune in front: at most a few instruments at once, and repeating
+//!   accompaniment figures softened (see [`balance`]).
 //! - **Normalize:** brings every song to the same estimated loudness, so a playlist doesn't
 //!   jump between quiet and loud songs; optionally evens out loudness within a song too.
 //!
@@ -23,6 +25,8 @@ use midly::{
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::gm;
+
+mod balance;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -49,11 +53,27 @@ pub struct ArrangeOptions {
     /// Lo-fi: keep the song's tempo (one chosen with --tempo) instead of moving the beat into
     /// the 70–90 BPM range.
     pub keep_tempo: bool,
+    /// Play a repeating accompaniment figure at 75% of its loudness while another part has the
+    /// tune.
+    pub soften_repeats: bool,
+    /// The most instruments playing at once, besides drums.
+    pub max_parts: MaxParts,
+}
+
+/// How many instruments may play at once, besides drums.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaxParts {
+    /// [`ArrangeOptions::MAX_PARTS`], or more for a song that would lose its high notes.
+    Auto,
+    Most(u8),
+    All,
 }
 
 impl ArrangeOptions {
     /// The default brightness ceiling for relax: a little warmer than neutral (64).
     pub const RELAX_BRIGHTNESS: u8 = 58;
+    /// The most instruments at once, unless the song needs more (see [`MaxParts::Auto`]).
+    pub const MAX_PARTS: u8 = 4;
     /// The default reverb for relax.
     pub const RELAX_REVERB: u8 = 85;
 
@@ -66,6 +86,8 @@ impl ArrangeOptions {
             relax_reverb: Self::RELAX_REVERB,
             relax_wander: 1.0,
             keep_tempo: false,
+            soften_repeats: true,
+            max_parts: MaxParts::Auto,
         }
     }
 }
@@ -81,6 +103,42 @@ pub struct NormalizeOptions {
 pub struct Arranged {
     pub smf: Vec<u8>,
     pub summary: Vec<String>,
+    /// Notes for [`finish`] to play softer.
+    pub softer: Softer,
+}
+
+/// Notes to play softer once any performance has shaped them: for each (channel, key), the
+/// strikes in order as (beat, share of the loudness), in quarter notes.
+#[derive(Debug, Clone, Default)]
+pub struct Softer(HashMap<(u8, u8), Vec<(f64, f64)>>);
+
+impl Softer {
+    fn of(m: &Model) -> Softer {
+        let mut all: HashMap<(u8, u8), Vec<(f64, f64)>> = HashMap::new();
+        for n in &m.notes {
+            all.entry((n.ch, n.key))
+                .or_default()
+                .push((n.start as f64 / m.ppq as f64, n.level));
+        }
+        all.retain(|_, v| v.iter().any(|x| x.1 < 1.0));
+        for v in all.values_mut() {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        Softer(all)
+    }
+
+    /// The share for a note, from the nearest strike of its key (a performance moves notes by a
+    /// little).
+    fn level(&self, ch: u8, key: u8, at: f64) -> f64 {
+        let Some(v) = self.0.get(&(ch, key)) else {
+            return 1.0;
+        };
+        let k = v.partition_point(|x| x.0 < at);
+        v[k.saturating_sub(1)..v.len().min(k + 1)]
+            .iter()
+            .min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()))
+            .map_or(1.0, |x| x.1)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -94,6 +152,8 @@ struct N {
     vel: u8,
     start: u64,
     end: u64,
+    /// The share of its loudness to play it at (see [`Softer`]).
+    level: f64,
 }
 
 struct Ev<'a> {
@@ -181,6 +241,7 @@ impl<'a> Model<'a> {
                                         vel,
                                         start,
                                         end: tick.max(start + 1),
+                                        level: 1.0,
                                     });
                                 }
                                 continue;
@@ -224,6 +285,7 @@ impl<'a> Model<'a> {
                         vel,
                         start,
                         end: tick.max(start + 1),
+                        level: 1.0,
                     });
                 }
             }
@@ -613,14 +675,21 @@ fn set_instruments(bytes: &[u8], programs: &[(u8, u8)]) -> Result<Vec<u8>> {
 /// The arrangement's tempo, applied after any performance mode so the performer's own phrasing
 /// and ending stay intact: relax plays about 15% slower with a gently wandering tempo (±3% over
 /// eight bars); lo-fi brings the beat to 70–90 BPM.
-pub fn finish(bytes: &[u8], options: &ArrangeOptions) -> Result<Arranged> {
+/// Repeating figures are softened here too, by the same share whatever the performance did.
+pub fn finish(bytes: &[u8], options: &ArrangeOptions, softer: &Softer) -> Result<Arranged> {
     let smf = Smf::parse(bytes).map_err(|e| anyhow!("not a valid MIDI file: {e}"))?;
     let mut m = Model::read(&smf, 1)?;
     if m.notes.is_empty() {
         return Ok(Arranged {
             smf: bytes.to_vec(),
             summary: Vec::new(),
+            softer: Softer::default(),
         });
+    }
+    let ppq = m.ppq as f64;
+    for n in m.notes.iter_mut() {
+        let level = softer.level(n.ch, n.key, n.start as f64 / ppq);
+        n.vel = (n.vel as f64 * level).round() as u8;
     }
     let mut summary = Vec::new();
     match options.style {
@@ -754,6 +823,7 @@ pub fn finish(bytes: &[u8], options: &ArrangeOptions) -> Result<Arranged> {
     Ok(Arranged {
         smf: m.write(Vec::new())?,
         summary,
+        softer: Softer::default(),
     })
 }
 
@@ -909,6 +979,7 @@ pub fn arrange(bytes: &[u8], options: &ArrangeOptions) -> Result<Arranged> {
         return Ok(Arranged {
             smf: bytes.to_vec(),
             summary: vec!["Only drums: nothing to arrange".into()],
+            softer: Softer::default(),
         });
     }
     let used: Vec<u8> = (0..16u8)
@@ -945,13 +1016,33 @@ pub fn arrange(bytes: &[u8], options: &ArrangeOptions) -> Result<Arranged> {
         names.dedup();
         summary.push(format!("Instruments: {}", names.join(", ")));
     }
+    // Who is heard, judged by the song as written.
+    let speed = match options.style {
+        Style::Relax => 0.85,
+        Style::Lofi if options.keep_tempo => 1.0,
+        Style::Lofi => lofi_speed(&m).0,
+    };
+    if options.max_parts != MaxParts::All {
+        // Lo-fi's own bass line is one of them.
+        let own_bass = (options.style == Style::Lofi && !has_bass(&m)) as usize;
+        let balance = balance::Balance::of(&m, speed, probe.program);
+        summary.extend(match options.max_parts {
+            MaxParts::Most(n) => balance.thin(&mut m, (n as usize).saturating_sub(own_bass).max(1)),
+            _ => balance.thin_to_suit(&mut m, ArrangeOptions::MAX_PARTS as usize - own_bass),
+        });
+    }
+    if options.soften_repeats {
+        summary.extend(balance::Balance::of(&m, speed, probe.program).soften(&mut m));
+    }
     let extra = match options.style {
         Style::Relax => relax(&mut m, options, &mut summary),
         Style::Lofi => lofi(&mut m, options, &mut summary),
     };
+    let softer = Softer::of(&m);
     Ok(Arranged {
         smf: m.write(extra)?,
         summary,
+        softer,
     })
 }
 
@@ -1045,6 +1136,48 @@ fn main_bpm(m: &Model) -> f64 {
         .map(|(us, _)| us)
         .unwrap_or(500_000);
     60_000_000.0 / us as f64
+}
+
+/// A bass instrument, or anything low: lo-fi adds no bass line then.
+fn has_bass(m: &Model) -> bool {
+    m.notes.iter().any(|n| {
+        n.ch != gm::DRUM_CHANNEL && (n.key < 48 || m.program[n.ch as usize].is_some_and(is_bass))
+    })
+}
+
+/// The key where lo-fi's high notes start to ease off (D5), and where they're softest (A#6).
+const HIGH: (u8, u8) = (74, 94);
+/// How loud the highest notes stay (their velocity).
+const HIGH_SOFTEST: f64 = 0.5;
+
+/// Softens high notes for lo-fi, where everything is an electric piano: up there it's a bright
+/// ping, and parts that double a note (a flute and a piccolo) add up to a louder one.
+fn ease_highs(m: &mut Model) -> Option<String> {
+    let tol = (m.ppq / 8).max(1);
+    let mut struck: BTreeMap<u8, Vec<u64>> = BTreeMap::new();
+    for n in m.notes.iter().filter(|n| n.key > HIGH.0) {
+        struck.entry(n.key).or_default().push(n.start);
+    }
+    for v in struck.values_mut() {
+        v.sort_unstable();
+    }
+    let mut eased = 0;
+    for n in m.notes.iter_mut().filter(|n| n.key > HIGH.0) {
+        let up = (n.key.min(HIGH.1) - HIGH.0) as f64 / (HIGH.1 - HIGH.0) as f64;
+        // Together, notes doubling each other are as loud as one (loudness goes by the square
+        // of the velocity, and adds up by power).
+        let same = &struck[&n.key];
+        let from = same.partition_point(|&t| t + tol < n.start);
+        let together = same[from..].partition_point(|&t| t <= n.start + tol);
+        n.level *= (1.0 - (1.0 - HIGH_SOFTEST) * up) * (together.max(1) as f64).powf(-0.25);
+        eased += 1;
+    }
+    (eased > 0).then(|| {
+        format!(
+            "High notes: {eased} above {} softened, more the higher they are",
+            gm::note_name(HIGH.0)
+        )
+    })
 }
 
 fn lofi<'a>(
@@ -1229,6 +1362,7 @@ fn lofi<'a>(
                                 vel,
                                 start: src.start,
                                 end: src.end,
+                                level: src.level,
                             });
                         }
                     }
@@ -1240,11 +1374,6 @@ fn lofi<'a>(
     let sevenths = added.len();
     m.notes.extend(added);
     // A bass line from the chord roots, if the song has no bass.
-    let has_bass = (0..16u8)
-        .any(|c| m.program[c as usize].is_some_and(is_bass) && m.note_track[c as usize].is_some())
-        || m.notes
-            .iter()
-            .any(|n| n.ch != gm::DRUM_CHANNEL && n.key < 48);
     let free = (0..16u8).find(|&c| {
         c != gm::DRUM_CHANNEL
             && m.note_track[c as usize].is_none()
@@ -1254,7 +1383,9 @@ fn lofi<'a>(
     let first = m.notes.iter().map(|n| n.start).min().unwrap_or(0);
     let mut bass_notes = 0;
     let mut extra: Vec<Vec<Ev<'a>>> = Vec::new();
-    if !has_bass && let Some(bc) = free {
+    if !has_bass(m)
+        && let Some(bc) = free
+    {
         let mut t = Vec::new();
         t.push(Ev {
             tick: 0,
@@ -1326,6 +1457,7 @@ fn lofi<'a>(
         extra.push(t);
     }
     untangle(&mut m.notes);
+    summary.extend(ease_highs(m));
     // The drum pattern, a soft boom-bap groove on the drum beat, in its own track.
     let mut d = Vec::new();
     d.push(Ev {
@@ -1688,6 +1820,7 @@ pub fn normalize(bytes: &[u8], options: &NormalizeOptions) -> Result<Arranged> {
         return Ok(Arranged {
             smf: bytes.to_vec(),
             summary: vec![],
+            softer: Softer::default(),
         });
     };
     let mut summary = Vec::new();
@@ -1753,6 +1886,7 @@ pub fn normalize(bytes: &[u8], options: &NormalizeOptions) -> Result<Arranged> {
     Ok(Arranged {
         smf: m.write(Vec::new())?,
         summary,
+        softer: Softer::default(),
     })
 }
 
@@ -1842,7 +1976,7 @@ mod tests {
     /// Arrangement plus its tempo, as the pipeline does with no performance mode.
     fn full(bytes: &[u8], o: &ArrangeOptions) -> (Vec<u8>, Vec<String>) {
         let a = arrange(bytes, o).unwrap();
-        let f = finish(&a.smf, o).unwrap();
+        let f = finish(&a.smf, o, &a.softer).unwrap();
         (f.smf, a.summary.into_iter().chain(f.summary).collect())
     }
 
@@ -1913,6 +2047,396 @@ mod tests {
         );
         assert_eq!(tempo_in(&d0, 4), tempo_in(&d0, 12));
         let _ = d1;
+    }
+
+    /// Notes as (channel, start tick, key, velocity), after the arrangement.
+    fn played(bytes: &[u8]) -> Vec<(u8, u64, u8, u8)> {
+        let smf = Smf::parse(bytes).unwrap();
+        let m = Model::read(&smf, 1).unwrap();
+        m.notes
+            .iter()
+            .map(|n| (n.ch, n.start, n.key, n.vel))
+            .collect()
+    }
+
+    /// 16 bars at 120 BPM: a varied tune (channel 1), an eighth-note figure that follows the
+    /// chords (2), and a bass (3).
+    fn tune_over_a_figure() -> Vec<(u8, u64, u64, u8, u8)> {
+        let tune = [72u8, 76, 74, 79, 77, 72, 81, 79, 76, 71, 74, 72, 69];
+        let mut n = Vec::new();
+        for bar in 0..16u64 {
+            let (t, root) = (bar * 1920, [48u8, 53, 55, 48][bar as usize % 4]);
+            for k in 0..3 {
+                let len = [960, 480, 480][((k + bar) % 3) as usize];
+                let at: u64 = (0..k)
+                    .map(|j| [960, 480, 480][((j + bar) % 3) as usize])
+                    .sum();
+                let key = tune[((bar * 3 + k) * 5 % 13) as usize];
+                n.push((0, t + at, len - 20, key, 100));
+            }
+            for k in 0..8u64 {
+                let key = root + [0u8, 7, 12, 7][k as usize % 4];
+                n.push((1, t + k * 240, 200, key, 100));
+            }
+            n.push((2, t, 1900, root - 12, 100));
+        }
+        n
+    }
+
+    #[test]
+    fn a_repeating_figure_is_softened_under_the_tune() {
+        for style in [Style::Relax, Style::Lofi] {
+            let f = file(120.0, &[(0, 73), (1, 0), (2, 33)], &tune_over_a_figure());
+            let kept = ArrangeOptions {
+                soften_repeats: false,
+                ..opts(style)
+            };
+            let (soft, summary) = full(&f, &opts(style));
+            let (loud, plain) = full(&f, &kept);
+            assert!(
+                summary.iter().any(|l| l.contains("on channel 2")),
+                "{summary:?}"
+            );
+            assert!(!plain.iter().any(|l| l.starts_with("Repeating")));
+            let bar = 1920 * (Model::read(&Smf::parse(&soft).unwrap(), 1).unwrap().ppq / 480);
+            let (soft, loud) = (played(&soft), played(&loud));
+            assert_eq!(soft.len(), loud.len());
+            for (s, l) in soft.iter().zip(&loud) {
+                let share = s.3 as f64 / l.3 as f64;
+                if s.0 == 1 && s.1 >= 3 * bar {
+                    assert!((share - 0.75).abs() < 0.02, "{style:?}: {s:?} {l:?}");
+                } else if s.0 != 1 || s.1 < bar / 2 {
+                    assert_eq!(
+                        s, l,
+                        "{style:?}: the tune, the bass and the first time through"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_figure_with_no_tune_over_it_or_too_short_is_left_alone() {
+        let softened = |n: &[(u8, u64, u64, u8, u8)]| {
+            let f = file(120.0, &[(0, 73), (1, 0), (2, 33)], n);
+            let a = arrange(&f, &opts(Style::Relax)).unwrap();
+            a.summary.iter().any(|l| l.starts_with("Repeating"))
+        };
+        let all = tune_over_a_figure();
+        assert!(softened(&all));
+        let alone: Vec<_> = all.iter().copied().filter(|n| n.0 != 0).collect();
+        assert!(!softened(&alone), "nothing to make way for");
+        // Two bars of the figure: 4.7 seconds at relax's pace.
+        let short: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|n| n.0 != 1 || n.1 < 2 * 1920)
+            .collect();
+        assert!(!softened(&short), "under five seconds");
+    }
+
+    #[test]
+    fn softening_survives_a_performance() {
+        let f = file(120.0, &[(0, 73), (1, 24), (2, 33)], &tune_over_a_figure());
+        let mean = |soften_repeats: bool| {
+            let options = crate::song::LoadOptions {
+                arrange: Some(ArrangeOptions {
+                    soften_repeats,
+                    ..opts(Style::Relax)
+                }),
+                perform: Some(crate::perform::PerformOptions {
+                    style: crate::perform::Style::Live,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let (bytes, _) = crate::song::transform(&f, &options).unwrap();
+            let notes = played(&bytes);
+            let later: Vec<f64> = notes
+                .iter()
+                .filter(|n| n.0 == 1)
+                .skip(32)
+                .map(|n| n.3 as f64)
+                .collect();
+            later.iter().sum::<f64>() / later.len() as f64
+        };
+        let share = mean(true) / mean(false);
+        assert!((share - 0.75).abs() < 0.02, "{share}");
+    }
+
+    /// The channels playing in each bar of a lo-fi arrangement of three parts, besides drums.
+    fn lofi_parts(programs: &[(u8, u8)], notes: &[(u8, u64, u64, u8, u8)]) -> Vec<BTreeSet<u8>> {
+        let options = ArrangeOptions {
+            max_parts: MaxParts::Most(3),
+            ..opts(Style::Lofi)
+        };
+        let a = arrange(&file(120.0, programs, notes), &options).unwrap();
+        let mut bars = vec![BTreeSet::new(); 16];
+        for n in played(&a.smf).iter().filter(|n| n.0 != 9) {
+            bars[(n.1 / 1920) as usize].insert(n.0);
+        }
+        bars
+    }
+
+    #[test]
+    fn a_moving_line_stays_over_harmony_and_held_effects() {
+        // The tune, figure and bass; from bar 5, the tune in harmony on two more parts, and a
+        // long reverse cymbal.
+        let mut n = tune_over_a_figure();
+        let tune: Vec<_> = n.iter().filter(|x| x.0 == 0).copied().collect();
+        for (ch, below) in [(3u8, 4u8), (4, 9)] {
+            let later = tune.iter().filter(|x| x.1 >= 4 * 1920);
+            n.extend(later.map(|x| (ch, x.1, x.2, x.3 - below, 90)));
+        }
+        n.extend([4u64, 10].map(|bar| (5, bar * 1920, 4 * 1920, 60, 127)));
+        let programs = [(0, 73), (1, 46), (2, 33), (3, 68), (4, 71), (5, 119)];
+        for (bar, on) in lofi_parts(&programs, &n).iter().enumerate() {
+            assert_eq!(on, &BTreeSet::from([0, 1, 2]), "bar {bar}");
+        }
+    }
+
+    #[test]
+    fn a_part_already_playing_carries_on_when_others_come_in() {
+        // At bar 9, a pad and a second figure come in.
+        let mut n = tune_over_a_figure();
+        for bar in 8..16u64 {
+            n.push((3, bar * 1920, 1900, 64, 110));
+            for k in 0..4u64 {
+                n.push((
+                    4,
+                    bar * 1920 + k * 480 + 240,
+                    200,
+                    67 + (k % 2) as u8 * 3,
+                    110,
+                ));
+            }
+        }
+        let programs = [(0, 73), (1, 46), (2, 33), (3, 48), (4, 11)];
+        for (bar, on) in lofi_parts(&programs, &n).iter().enumerate() {
+            assert!(on.contains(&1), "bar {bar}: {on:?}");
+        }
+    }
+
+    #[test]
+    fn a_written_out_echo_stays_with_its_part() {
+        // The tune passed on to two more channels, two and four beats later, over a figure and
+        // bass: more channels than may play at once, but one instrument.
+        let mut n = tune_over_a_figure();
+        let tune: Vec<_> = n.iter().filter(|x| x.0 == 0).copied().collect();
+        for (ch, later, vel) in [(3u8, 960, 80), (4, 1920, 60)] {
+            let on = tune.iter().filter(|x| x.1 < 15 * 1920);
+            n.extend(on.map(|x| (ch, x.1 + later, x.2, x.3, vel)));
+        }
+        let programs = [(0, 81), (1, 46), (2, 33), (3, 81), (4, 81)];
+        for (bar, on) in lofi_parts(&programs, &n).iter().enumerate().skip(1) {
+            assert_eq!(on, &BTreeSet::from([0, 1, 2, 3, 4]), "bar {bar}");
+        }
+    }
+
+    #[test]
+    fn parts_sharing_a_loop_are_not_both_echoes() {
+        // One loop on two channels, half a beat apart, so each has the other's notes before it.
+        let mut n = Vec::new();
+        for k in 0..120u64 {
+            let key = [62u8, 58, 55, 57, 50, 57][k as usize % 6];
+            n.push((0, k * 240, 220, key, 100));
+            n.push((1, k * 240 + 120, 100, key, 100));
+        }
+        for bar in 0..15u64 {
+            for (ch, key) in [(2u8, 36u8), (3, 70), (4, 74), (5, 77)] {
+                n.push((ch, bar * 1920, 1900, key, 100));
+            }
+        }
+        let programs = [(0, 11), (1, 11), (2, 33), (3, 48), (4, 48), (5, 48)];
+        for (bar, on) in lofi_parts(&programs, &n).iter().enumerate().take(15) {
+            assert!(on.contains(&0), "bar {bar}: {on:?}");
+        }
+    }
+
+    #[test]
+    fn a_part_cut_off_fades_out() {
+        // A pad plays throughout; from bar 9 another part takes up the tune, louder and higher.
+        let mut n = tune_over_a_figure();
+        for x in &mut n {
+            if x.0 == 0 {
+                x.4 = 70;
+            }
+        }
+        for bar in 0..16u64 {
+            for k in 0..4u64 {
+                n.push((3, bar * 1920 + k * 480, 440, 64, 60));
+            }
+            for k in (0..4u64).filter(|_| bar >= 8) {
+                let key = 79 + ((bar * 5 + k * k * 3) % 11) as u8;
+                n.push((4, bar * 1920 + k * 480 + 240, 440, key, 127));
+            }
+        }
+        let programs = [(0, 73), (1, 46), (2, 33), (3, 48), (4, 11)];
+        let options = ArrangeOptions {
+            max_parts: MaxParts::Most(4),
+            soften_repeats: false,
+            ..opts(Style::Lofi)
+        };
+        let a = arrange(&file(120.0, &programs, &n), &options).unwrap();
+        // Which part gives way is the rule's business; whichever it is, it recedes.
+        let m = Model::read(&Smf::parse(&a.smf).unwrap(), 1).unwrap();
+        let softer: Vec<(u8, u64, f64)> = (m.notes.iter())
+            .filter(|n| n.key <= HIGH.0)
+            .map(|n| {
+                (
+                    n.ch,
+                    n.start,
+                    a.softer.level(n.ch, n.key, n.start as f64 / m.ppq as f64),
+                )
+            })
+            .filter(|x| x.2 < 1.0)
+            .collect();
+        assert!(!softer.is_empty(), "{:?}", a.summary);
+        assert!(softer.iter().all(|x| x.0 == softer[0].0), "{softer:?}");
+        assert!(softer.windows(2).all(|w| w[1].2 <= w[0].2), "{softer:?}");
+        let (first, last) = (softer[0].1, softer[softer.len() - 1].1);
+        assert!(first >= 8 * 1920 && last < first + 2 * 1920, "{softer:?}");
+        assert!(
+            !m.notes
+                .iter()
+                .any(|n| n.ch == softer[0].0 && n.start > last)
+        );
+    }
+
+    #[test]
+    fn a_line_moving_against_the_tune_is_not_its_shadow() {
+        // Two parts in the tune's rhythm, one moving with it and one against it, and room for one.
+        let mut n = tune_over_a_figure();
+        let tune: Vec<_> = n.iter().filter(|x| x.0 == 0).copied().collect();
+        n.extend(tune.iter().map(|x| (3, x.1, x.2, x.3 - 4, 100)));
+        n.extend(tune.iter().map(|x| (4, x.1, x.2, 135 - x.3, 80)));
+        let programs = [(0, 73), (1, 46), (2, 33), (3, 68), (4, 71)];
+        let options = ArrangeOptions {
+            max_parts: MaxParts::Most(4),
+            ..opts(Style::Lofi)
+        };
+        let a = arrange(&file(120.0, &programs, &n), &options).unwrap();
+        let on: BTreeSet<u8> = played(&a.smf).iter().map(|x| x.0).collect();
+        assert_eq!(on, BTreeSet::from([0, 1, 2, 4, 9]));
+    }
+
+    #[test]
+    fn automatic_makes_room_for_an_orchestras_top_line() {
+        // The tune over a loud, busy band; in the second song, quiet high notes that three more
+        // instruments pass between them.
+        let song = |high: bool| {
+            let mut n = tune_over_a_figure();
+            for x in n.iter_mut().filter(|x| x.0 == 1) {
+                x.3 -= 12; // below the top line
+            }
+            for bar in 0..16u64 {
+                for (ch, off) in [(3u8, 0u64), (4, 120), (5, 240)] {
+                    for k in 0..4u64 {
+                        let key = 46 + ch + ((bar * ch as u64 + k * k) % 7) as u8;
+                        n.push((ch, bar * 1920 + k * 480 + off, 400, key, 120));
+                    }
+                }
+                for k in (0..4u64).filter(|_| high) {
+                    let key = 86 + ((bar * 5 + k * k * 3) % 11) as u8;
+                    n.push((6 + (bar / 2 % 3) as u8, bar * 1920 + k * 480, 460, key, 30));
+                }
+            }
+            let programs = [73, 46, 33, 48, 48, 48, 73, 72, 68];
+            let programs: Vec<(u8, u8)> = (0u8..).zip(programs).collect();
+            let a = arrange(&file(120.0, &programs, &n), &opts(Style::Relax)).unwrap();
+            let high = played(&a.smf)
+                .iter()
+                .filter(|x| (6..9).contains(&x.0))
+                .count();
+            (high, a.summary.join("\n"))
+        };
+        let (_, says) = song(false);
+        assert!(says.contains("at most 4 at once, besides drums"), "{says}");
+        assert!(!says.contains("chosen for this song"), "{says}");
+        let (high, says) = song(true);
+        assert_eq!(high, 64, "{says}");
+        assert!(
+            says.contains("of its highest notes") || says.contains("Every instrument stays"),
+            "{says}"
+        );
+    }
+
+    #[test]
+    fn lofi_eases_high_notes_and_relax_does_not() {
+        // One part climbs two octaves from D5; another doubles its top note.
+        let mut n: Vec<_> = (0..9u64)
+            .map(|k| (0u8, k * 480, 440u64, 74 + 3 * k as u8, 100u8))
+            .collect();
+        n.push((1, 8 * 480, 440, 98, 100));
+        let f = file(120.0, &[(0, 73), (1, 72)], &n);
+        let vel = |style| {
+            let options = ArrangeOptions {
+                keep_octave: true,
+                ..opts(style)
+            };
+            let a = arrange(&f, &options).unwrap();
+            let a = finish(&a.smf, &options, &a.softer).unwrap();
+            let mut v: Vec<(u64, u8)> =
+                (Model::read(&Smf::parse(&a.smf).unwrap(), 1).unwrap().notes)
+                    .iter()
+                    .filter(|n| n.ch == 0)
+                    .map(|n| (n.start, n.vel))
+                    .collect();
+            v.sort_unstable();
+            v.into_iter().map(|x| x.1).collect::<Vec<u8>>()
+        };
+        let relax = vel(Style::Relax);
+        assert!(relax.iter().all(|&v| v == relax[0]), "{relax:?}");
+        let lofi = vel(Style::Lofi);
+        assert_eq!(lofi[0], 75, "D5 itself is left alone: {lofi:?}");
+        assert!(lofi.windows(2).all(|w| w[1] < w[0]), "{lofi:?}");
+        // 75 × 0.5, and less again for being doubled.
+        assert_eq!(lofi[8], (75.0 * 0.5 * 2f64.powf(-0.25)).round() as u8);
+    }
+
+    #[test]
+    fn fewer_parts_play_at_once() {
+        // The tune, figure and bass, with four more parts: the tune doubled, and three pads.
+        let mut n = tune_over_a_figure();
+        let doubled: Vec<_> = n.iter().filter(|x| x.0 == 0).copied().collect();
+        n.extend(doubled.iter().map(|x| (3, x.1, x.2, x.3 - 12, 60)));
+        for (ch, key) in [(4u8, 60u8), (5, 64), (6, 67)] {
+            n.extend((0..16u64).map(|bar| (ch, bar * 1920, 1900, key, 50 + ch)));
+        }
+        let programs: Vec<(u8, u8)> = [73, 0, 33, 48, 48, 48, 48]
+            .iter()
+            .enumerate()
+            .map(|(c, &p)| (c as u8, p))
+            .collect();
+        let f = file(120.0, &programs, &n);
+        for (style, parts, most) in [
+            (Style::Relax, MaxParts::Most(4), 4),
+            (Style::Lofi, MaxParts::Most(3), 3),
+            (Style::Relax, MaxParts::Most(2), 2),
+            (Style::Relax, MaxParts::All, 7),
+        ] {
+            let a = arrange(
+                &f,
+                &ArrangeOptions {
+                    max_parts: parts,
+                    ..opts(style)
+                },
+            )
+            .unwrap();
+            let notes = played(&a.smf);
+            for bar in 0..16u64 {
+                let on: BTreeSet<u8> = notes
+                    .iter()
+                    .filter(|x| x.0 != 9 && x.1 / 1920 == bar)
+                    .map(|x| x.0)
+                    .collect();
+                assert_eq!(on.len(), most, "{style:?} {parts:?} bar {bar}: {on:?}");
+                assert!(on.contains(&0) && on.contains(&2), "tune and bass: {on:?}");
+                assert!(most == 7 || !on.contains(&3), "the double goes: {on:?}");
+            }
+            let says = a.summary.iter().any(|l| l.starts_with("Fewer instruments"));
+            assert_eq!(says, parts != MaxParts::All, "{:?}", a.summary);
+        }
     }
 
     fn opts(style: Style) -> ArrangeOptions {
@@ -2035,6 +2559,7 @@ mod tests {
         let a = Arranged {
             smf: bytes,
             summary,
+            softer: Softer::default(),
         };
         let s = song_info(&a.smf);
         let before = song_info(&high_song());
@@ -2120,6 +2645,7 @@ mod tests {
         let a = Arranged {
             smf: bytes,
             summary,
+            softer: Softer::default(),
         };
         let s = song_info(&a.smf);
         assert!(

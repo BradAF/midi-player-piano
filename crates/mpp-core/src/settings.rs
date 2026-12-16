@@ -5,7 +5,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::arrange::{ArrangeOptions, NormalizeOptions, Style as ArrangeStyle};
+use crate::arrange::{ArrangeOptions, MaxParts, NormalizeOptions, Style as ArrangeStyle};
 use crate::channels::{ChannelMap, Voice};
 use crate::config::Config;
 use crate::perform::{PerformOptions, Rules, Style};
@@ -28,6 +28,10 @@ pub struct Settings {
     pub lofi: bool,
     /// `--keep-octave`.
     pub keep_octave: bool,
+    /// `--keep-repeats`. Like `max_parts`, it waits unused until relax or lo-fi is chosen.
+    pub keep_repeats: bool,
+    /// `--max-parts`: 1–15, "auto" or "all"; `None` is "auto".
+    pub max_parts: Option<String>,
     /// `--relax-brightness`: 0–127 or "off".
     pub relax_brightness: Option<String>,
     /// `--relax-reverb`.
@@ -169,6 +173,11 @@ impl Settings {
         Ok(Some(ArrangeOptions {
             keep_instruments,
             keep_octave: self.keep_octave,
+            soften_repeats: !self.keep_repeats,
+            max_parts: match &self.max_parts {
+                Some(n) => parse_max_parts(n).map_err(anyhow::Error::msg)?,
+                None => defaults.max_parts,
+            },
             relax_brightness: match &self.relax_brightness {
                 Some(b) => parse_brightness(b).map_err(anyhow::Error::msg)?,
                 None => defaults.relax_brightness,
@@ -394,6 +403,20 @@ pub fn parse_brightness(s: &str) -> Result<Option<u8>, String> {
         v => match v.parse::<u8>() {
             Ok(n) if n <= 127 => Ok(Some(n)),
             _ => Err(format!("brightness must be 0–127 or off (got {s})")),
+        },
+    }
+}
+
+/// Parses `--max-parts`: a number of instruments, `auto` or `all`.
+pub fn parse_max_parts(s: &str) -> Result<MaxParts, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(MaxParts::Auto),
+        "all" => Ok(MaxParts::All),
+        v => match v.parse::<u8>() {
+            Ok(n) if (1..=15).contains(&n) => Ok(MaxParts::Most(n)),
+            _ => Err(format!(
+                "instruments at once must be 1–15, auto or all (got {s})"
+            )),
         },
     }
 }

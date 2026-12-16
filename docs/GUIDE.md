@@ -461,7 +461,9 @@ mpp convert song.mid --lofi --live -o "song (lofi).mid"
     dotted quarters and a 2/2 song its half notes.
   - **Sound:** electric piano, with seventh chords added to held chords; a bass line from the
     chords if the song has none; a slight tape wobble in pitch (about ±12 cents, whatever
-    pitch-bend range the song sets).
+    pitch-bend range the song sets). High notes, piercing on an electric piano, ease off
+    above D5: the higher they are the softer, down to half strength at A#6, and parts
+    doubling a high note sound as loud as one.
   - **Tempo:** the drum beat lands at 70–90 BPM. A fast song keeps its own tempo and gets a
     half-time drum beat instead (Cha-La Head-Cha-La plays at its written 160 BPM, drums at
     80); the summary gives both. To choose another, add `--tempo`, which sets the song's tempo,
@@ -472,6 +474,27 @@ mpp convert song.mid --lofi --live -o "song (lofi).mid"
 - **Register:** `--relax` and `--lofi` move music that sits high down an octave or two, to a
   calmer register. Bass lines stay where they are, and nothing goes below the piano's lowest E.
   `--keep-octave` keeps the song's own octave.
+- **The tune in front:** both keep accompaniment from crowding the melody.
+  - **Repeating figures are softened.** A short figure (up to eight beats) that keeps coming
+    round for more than 5 seconds plays at 75% of its loudness while another part has the tune.
+    Its first time through is at full loudness, then it eases down. It may follow the chords:
+    the same rhythm and shape counts. Bass instruments aren't softened. `--keep-repeats` turns
+    this off.
+  - **Fewer instruments at once:** at most 4, besides drums, or more where the song needs it
+    (see below). The tune stays, then the bass, then the parts that add most: a line of its
+    own over a loop, a loop over held notes, and sound effects last. A part that doubles the
+    tune, or comes in shadowing its rhythm in harmony (moving the same way), gives way to
+    one with its own line. A part already playing is preferred to one coming in, so sections
+    flow into each other. Parts are left out by whole phrases; one cut off while it plays on
+    fades out over two bars, so for that long there can be one or two more. A part comes
+    back where the others would leave a silence. An echo written out on channels of its own
+    counts as one instrument with the part it echoes. **Automatic:** an orchestral score
+    passes its top line from part to part, so with 4 much of it can go missing. If 4 would
+    lose over 30% of a song's highest notes, the limit rises until at least 85% of them
+    stay, and the summary says so. `--max-parts 6` chooses a number, `--max-parts all` keeps
+    everyone, and `--max-parts auto` is the default.
+  - **Limitation:** the tune is judged from loudness, height, movement and track names, every
+    two bars. Where that guess is wrong, use these options.
 - **Combining:** they work with `--pianist` and `--live`. The arrangement comes first, then the
   performance, then relax or lo-fi's tempo, then normalising.
   - **Instruments:** an instrument chosen with `-i` (or `--pianist`'s piano) is kept instead of
@@ -938,8 +961,9 @@ mpp-app
 - **Instant start:** starts each song at its first real note, without silence, a count-in or a
   metronome before it (as `--skip-intro` does). Drum intros stay.
 - **Performance…:** the strength of Pianist and Live (gentle, normal, strong), the take
-  (**Another take** plays the same music a little differently), keeping the song's octave with
-  Relax and Lo-fi, and each performance rule on or off (as `--pianist=strong --take 2 --rules
+  (**Another take** plays the same music a little differently), Relax and Lo-fi's choices
+  (softening repeating background figures, how many instruments play at once, keeping the
+  song's octave), and each performance rule on or off (as `--pianist=strong --take 2 --rules
   -pedal` does). Changes play from the same beat. Your config file's `[defaults] rules` apply
   first. A rule kept off by one that replaces it is greyed out, with a note saying which.
 - **Plays to:** (in the side panel, with Records from and About; **›** folds the panel to a

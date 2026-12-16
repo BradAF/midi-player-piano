@@ -135,8 +135,16 @@
       <button id="take-new" title="Another take: different in its small details">Another take</button>
     </div>
     <p class="note">Each take is a different performance of the same music; 0 is the first.</p>
-    <h3>Arrangement</h3>
-    <label class="check"><input type="checkbox" id="keep-octave"> Keep the song's octave (Relax and Lo-fi)</label>
+    <h3>Relax and Lo-fi only</h3>
+    <label class="check" title="A short figure that repeats for more than 5 seconds plays at 75% while another part has the tune"><input type="checkbox" id="soften-repeats"> Soften repeating background figures</label>
+    <label class="check"><input type="checkbox" id="keep-octave"> Keep the song's octave</label>
+    <label class="stacked" for="max-parts">Most instruments at once</label>
+    <select id="max-parts" aria-describedby="max-parts-note">
+      <option value="">Automatic (4, or more if the song needs it)</option>
+      <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option>
+      <option value="all">No limit</option>
+    </select>
+    <p class="note" id="max-parts-note">Besides drums. The tune and the bass stay; the parts that add least are left out. Automatic allows more when a song's highest notes would go missing; the <b>Details</b> tab says when it does.</p>
     <h3>Rules <span class="note" id="rules-for"></span></h3>
     <div id="rules"></div>
     <div class="row"><button id="rules-reset">Back to the defaults</button></div>

@@ -243,9 +243,11 @@ pub fn transform_full(bytes: &[u8], options: &LoadOptions) -> Result<Transformed
     let bytes = crate::gm::keep_drums_on_drums(bytes)?;
     let mut bytes = options.channels.apply(&bytes)?;
     let mut notes = Vec::new();
+    let mut softer = Default::default();
     if let Some(a) = &options.arrange {
         let r = crate::arrange::arrange(&bytes, a)?;
         bytes = r.smf;
+        softer = r.softer;
         notes.extend(r.summary);
     }
     let solos = crate::solo::find(&bytes, &options.keyboard)?;
@@ -268,7 +270,7 @@ pub fn transform_full(bytes: &[u8], options: &LoadOptions) -> Result<Transformed
         played_as = Some(r.played_as);
     }
     if let Some(a) = &options.arrange {
-        let r = crate::arrange::finish(&bytes, a)?;
+        let r = crate::arrange::finish(&bytes, a, &softer)?;
         bytes = r.smf;
         notes.extend(r.summary);
     }

@@ -785,7 +785,9 @@ function renderPerformance() {
   for (const b of $("strength").children) b.classList.toggle("on", b.dataset.v === st.strength);
   $("take").value = st.take;
   $("keep-octave").checked = st.keep_octave;
-  $("keep-octave").disabled = st.arrangement === "none";
+  $("soften-repeats").checked = !st.keep_repeats;
+  $("max-parts").value = st.max_parts;
+  for (const id of ["keep-octave", "soften-repeats", "max-parts"]) $(id).disabled = st.arrangement === "none";
 }
 
 async function renderRules() {
@@ -859,10 +861,19 @@ async function applyPerformance() {
     take: Math.max(0, Math.floor(Number($("take").value) || 0)),
     rules: rulesText(),
     keepOctave: $("keep-octave").checked,
+    keepRepeats: !$("soften-repeats").checked,
+    maxParts: $("max-parts").value,
   };
   try {
     await call("set_performance", next);
-    Object.assign(st, { strength: next.strength, take: next.take, rules: next.rules, keep_octave: next.keepOctave });
+    Object.assign(st, {
+      strength: next.strength,
+      take: next.take,
+      rules: next.rules,
+      keep_octave: next.keepOctave,
+      keep_repeats: next.keepRepeats,
+      max_parts: next.maxParts,
+    });
   } finally {
     renderPerformance();
     renderRules();
@@ -887,7 +898,7 @@ $("take-new").onclick = () => {
   $("take").value = Number($("take").value || 0) + 1;
   applyPerformance();
 };
-$("keep-octave").onchange = applyPerformance;
+for (const id of ["keep-octave", "soften-repeats", "max-parts"]) $(id).onchange = applyPerformance;
 $("rules-reset").onclick = () => {
   for (const b of $("rules").querySelectorAll("input[type=checkbox]")) b.checked = b.dataset.default === "true";
   st.rules = "";
