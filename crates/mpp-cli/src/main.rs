@@ -281,6 +281,10 @@ struct PerformArgs {
     /// songs. --normalize=compress also evens out loud and soft passages within each song.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "on", value_name = "compress")]
     normalize: Option<String>,
+    /// Start each song at its first real note, leaving out silence, a count-in or a metronome
+    /// before it. Drum intros stay.
+    #[arg(long)]
+    skip_intro: bool,
 }
 
 impl PerformArgs {
@@ -299,6 +303,7 @@ impl PerformArgs {
             relax_wander: self.relax_wander,
             effects: self.effects.clone(),
             normalize: self.normalize.clone(),
+            skip_intro: self.skip_intro,
             channels: c.channels.clone(),
             instrument: c.instrument.clone(),
             transpose: c.transpose,
@@ -2152,7 +2157,7 @@ fn cmd_convert(a: ConvertArgs) -> Result<()> {
     }
     if shaped && !matches!(out_kind(&out)?, OutKind::Midi | OutKind::Wav) {
         bail!(
-            "--pianist, --live, --relax, --lofi and --normalize shape how music is played, so they only apply to MIDI (.mid) and audio (.wav) output, not sheet music"
+            "--pianist, --live, --relax, --lofi, --normalize and --skip-intro shape how music is played, so they only apply to MIDI (.mid) and audio (.wav) output, not sheet music"
         );
     }
     let source_xml =

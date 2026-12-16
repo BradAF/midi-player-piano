@@ -415,6 +415,11 @@ mpp convert song.mid --lofi --live -o "song (lofi).mid"
     13 dB; after normalising, every song was within 0.1 dB.
   - **Limitation:** it can't know that one of the keyboard's voices is simply louder than
     another.
+- **`--skip-intro`:** starts each song at its first real note, leaving out silence, a count-in or
+  a metronome before it. It works with every mode, and in saved `.mid` and `.wav` files.
+  - **A count-in** is three or more hits from the very start, whole beats apart, over at most
+    eight beats, all on count-in sounds (side stick, sticks, hi-hat, metronome, cowbell,
+    claves, woodblock). A drum fill or groove that opens the song stays.
 - **`--relax`:** "study mode" background listening.
   - **Sound:** everything softer, longer and more connected notes, a darker tone, more reverb,
     and no crash cymbals.
@@ -930,6 +935,8 @@ mpp-app
   rules. Live stays chosen for the next song with other instruments.
 - **Even loudness:** brings every song to the same loudness (as `--normalize` does), so a
   playlist doesn't jump between quiet and loud songs.
+- **Instant start:** starts each song at its first real note, without silence, a count-in or a
+  metronome before it (as `--skip-intro` does). Drum intros stay.
 - **Performance…:** the strength of Pianist and Live (gentle, normal, strong), the take
   (**Another take** plays the same music a little differently), keeping the song's octave with
   Relax and Lo-fi, and each performance rule on or off (as `--pianist=strong --take 2 --rules

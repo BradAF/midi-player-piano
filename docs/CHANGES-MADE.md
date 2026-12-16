@@ -162,6 +162,12 @@ single notes of a beat or longer). Only on channels whose file doesn't already s
 | `Loudness: raised 5.4 dB to the common level` | `--normalize`: the song's loudness, estimated like a loudness meter, is brought to the common level (ten notes at loudness 90, volume 100), through each channel's volume (CC 7), and note loudness where volume would pass 127. At most ±30 dB. See the FAQ, [How does `--normalize` work?](FAQ.md#how-does---normalize-work). |
 | `Loudness evened out within the song (2:1)` | `--normalize=compress`: loud passages are brought down and quiet ones up, halving the differences (at most 12 dB). |
 
+## The start
+
+| Line | Exactly what happens |
+|---|---|
+| `Instant start: 8.9 seconds before the music left out (a count-in of 4)` | `--skip-intro`: the song starts at its first real note. Voices and settings sent before it are kept, squeezed into the sixteenth note before it. See the guide for what counts as a count-in. |
+
 ## Other lines in the song details
 
 | Line | Meaning |

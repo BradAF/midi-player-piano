@@ -318,6 +318,7 @@ function renderModes() {
   $("mode-hint").classList.toggle("note-on", asPianist || !!st.kept_from);
   $("mode-hint").title = $("mode-hint").textContent;
   $("normalize").checked = !!st.normalize;
+  $("skip-intro").checked = !!st.skip_intro;
 }
 for (const group of ["style", "arrangement"]) {
   for (const b of $(group).children) {
@@ -480,6 +481,16 @@ $("normalize").onchange = async () => {
     st.normalize = on;
   } catch {
     $("normalize").checked = !on;
+  }
+};
+
+$("skip-intro").onchange = async () => {
+  const on = $("skip-intro").checked;
+  try {
+    await call("set_skip_intro", { on });
+    st.skip_intro = on;
+  } catch {
+    $("skip-intro").checked = !on;
   }
 };
 

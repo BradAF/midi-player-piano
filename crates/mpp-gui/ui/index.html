@@ -42,9 +42,12 @@
     </div>
     <button id="perf-open" title="Strength, takes and performance rules">Performance…</button>
     <span class="hint" id="mode-hint" title="">Switches mid-song, from the same beat</span>
-    <label class="toggle" title="Bring every song to the same loudness, so a playlist doesn't jump between quiet and loud songs"><input type="checkbox" id="normalize"> Even loudness</label>
-    <label class="toggle"><input type="checkbox" id="repeat"> Repeat</label>
-    <label class="toggle"><input type="checkbox" id="random"> Random play</label>
+    <div class="toggles">
+      <label class="toggle" title="Bring every song to the same loudness, so a playlist doesn't jump between quiet and loud songs"><input type="checkbox" id="normalize"> Even loudness</label>
+      <label class="toggle" title="Start each song at its first real note: no silence, count-in or metronome before it. Drum intros stay"><input type="checkbox" id="skip-intro"> Instant start</label>
+      <label class="toggle"><input type="checkbox" id="repeat"> Repeat</label>
+      <label class="toggle"><input type="checkbox" id="random"> Random play</label>
+    </div>
   </nav>
 
   <main>

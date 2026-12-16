@@ -43,7 +43,7 @@ header { display: grid; grid-template-columns: 1fr auto 1fr; gap: 16px; align-it
 .segmented button.on { background: var(--accent); color: #1a1a1a; border-color: var(--accent); }
 .hint { color: var(--muted); font-size: 12px; }
 .toggle { color: var(--muted); display: flex; gap: 4px; align-items: center; }
-.toggle:first-of-type { margin-left: auto; }
+.toggles { display: flex; gap: 12px; margin-left: auto; }
 
 main { display: grid; grid-template-columns: 320px 1fr 250px; min-height: 0; }
 main > section { min-height: 0; overflow: auto; padding: 12px; }

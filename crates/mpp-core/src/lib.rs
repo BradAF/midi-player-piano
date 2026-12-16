@@ -9,6 +9,7 @@
 //! - [`ports`]: find and open MIDI ports.
 //! - [`channels`]: choose channels and instruments, transpose, change tempo.
 //! - [`arrange`]: relax and lo-fi arrangements, and loudness normalising.
+//! - [`intro`]: instant start, without a song's silent or counted lead-in.
 //! - [`mix`]: each channel's level, pan, reverb and chorus, as chosen in the app.
 //! - [`stage`]: the standard stage, for the `stage` rule and the orchestra view.
 //! - [`perform`]: make typed-in MIDI sound as if people were playing it (pianist or live).
@@ -28,6 +29,7 @@ pub mod convert;
 pub mod effects;
 pub mod engrave;
 pub mod gm;
+pub mod intro;
 pub mod messages;
 pub mod mix;
 pub mod musicxml;

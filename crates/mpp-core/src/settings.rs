@@ -38,6 +38,8 @@ pub struct Settings {
     pub effects: Option<String>,
     /// `--normalize`: "on" or "compress".
     pub normalize: Option<String>,
+    /// `--skip-intro`: start at the first real note.
+    pub skip_intro: bool,
     /// `-c`.
     pub channels: Option<String>,
     /// `-i`.
@@ -131,6 +133,7 @@ impl Settings {
             || self.relax
             || self.lofi
             || self.normalize.is_some()
+            || self.skip_intro
             || self.effects.is_some()
     }
 
@@ -292,6 +295,7 @@ impl Settings {
                 source: self.source.clone(),
                 source_gain_db: self.source_gain_db,
                 keyboard,
+                skip_intro: self.skip_intro,
             },
             lines,
         ))
@@ -367,13 +371,15 @@ impl Settings {
 impl Settings {
     /// Ready for another song: the mix and a kept performance belong to the song they were
     /// made for, so they're dropped, and the mode the performance was kept from comes back
-    /// (with the voices and loudness chosen since).
+    /// (with the voices, loudness and instant start chosen since).
     pub fn for_next_song(&mut self) {
         if let Some(mode) = self.resume.take() {
             let (voices, normalize) = (self.voices, self.normalize.take());
+            let skip_intro = self.skip_intro;
             *self = *mode;
             self.voices = voices;
             self.normalize = normalize;
+            self.skip_intro = skip_intro;
         }
         self.mix = Default::default();
         self.source = None;

@@ -119,6 +119,8 @@ pub struct LoadOptions {
     pub source_gain_db: f64,
     /// The config file, whose `[substitute]` voices are used when playing (never when saving).
     pub keyboard: crate::config::Config,
+    /// Start at the first real note (see [`crate::intro`]).
+    pub skip_intro: bool,
 }
 
 /// File extensions [`Song::load`] understands.
@@ -141,8 +143,7 @@ pub fn load_smf(path: &Path, options: &LoadOptions) -> Result<Vec<u8>> {
 
 /// Like [`load_smf`], also returning what a performance mode changed.
 pub fn load_smf_described(path: &Path, options: &LoadOptions) -> Result<(Vec<u8>, Vec<String>)> {
-    let t = load_transformed(path, options)?;
-    Ok((t.smf, t.notes))
+    started(load_transformed(path, options)?, options)
 }
 
 pub(crate) fn load_transformed(path: &Path, options: &LoadOptions) -> Result<Transformed> {
@@ -218,8 +219,19 @@ fn overridden(notes: &mut Vec<String>, effects: &crate::effects::Effects) {
 /// performance, the arrangement's tempo, then loudness (last, so it measures the final result). Returns the new file
 /// and what changed. Keyboard substitutions are not applied here (see [`Song::load`]).
 pub fn transform(bytes: &[u8], options: &LoadOptions) -> Result<(Vec<u8>, Vec<String>)> {
-    let t = transform_full(bytes, options)?;
-    Ok((t.smf, t.notes))
+    started(transform_full(bytes, options)?, options)
+}
+
+/// A transformed song and what changed, without its lead-in if that's chosen.
+fn started(t: Transformed, options: &LoadOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    let (mut smf, mut notes) = (t.smf, t.notes);
+    if options.skip_intro
+        && let Some(trimmed) = crate::intro::trim(&smf)?
+    {
+        smf = trimmed.smf;
+        notes.push(trimmed.summary);
+    }
+    Ok((smf, notes))
 }
 
 /// Like [`transform`], also finding the solo lines that the keyboard config's `[solo]` voices
@@ -401,7 +413,7 @@ impl Song {
             .unwrap_or("Untitled");
         // Convert MusicXML if needed, and apply channel and instrument changes.
         let t = load_transformed(path, options)?;
-        let performance = t.notes;
+        let mut performance = t.notes;
         let played_as = t.played_as;
         let makeup_db = t.makeup_db;
         let (bytes, mut substitutions) =
@@ -425,8 +437,22 @@ impl Song {
             // The mix chosen in the app wins over the config's effects.
             options.mix.apply(&mine.apply(&bytes)?)?
         };
-        let mut song = Song::from_smf_bytes(&bytes, fallback_title)
+        // Last, so that everything before has seen the whole song.
+        let trimmed = if options.skip_intro {
+            crate::intro::trim(&bytes)?
+        } else {
+            None
+        };
+        let bytes = trimmed.as_ref().map_or(&bytes, |t| &t.smf);
+        let mut song = Song::from_smf_bytes(bytes, fallback_title)
             .with_context(|| format!("reading {}", path.display()))?;
+        if let Some(t) = trimmed {
+            // Beats count from the song's own start, so switching mid-song finds its place.
+            for p in song.beats.points.iter_mut() {
+                p.1 += t.beats;
+            }
+            performance.push(t.summary);
+        }
         song.info.performance = performance;
         song.info.played_as = played_as;
         song.info.makeup_db = makeup_db;

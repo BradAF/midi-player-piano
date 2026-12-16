@@ -114,6 +114,8 @@ struct StateOut {
     kept_from: Option<String>,
     /// Every song brought to the same loudness.
     normalize: bool,
+    /// Songs start at their first real note.
+    skip_intro: bool,
 }
 
 fn items_out(items: &[Item]) -> Vec<ItemOut> {
@@ -256,6 +258,7 @@ fn state_out(app: &App) -> StateOut {
         config_created: s.config_created.as_ref().map(|p| p.display().to_string()),
         kept_from: s.kept_from.clone(),
         normalize: s.settings.normalize.is_some(),
+        skip_intro: s.settings.skip_intro,
     }
 }
 
@@ -777,6 +780,17 @@ fn set_normalize(app: State<App>, on: bool) {
     app.session.send(Command::SetSettings(Box::new(settings)));
 }
 
+/// Starts each song at its first real note (on), or with its silence and count-in (off).
+#[tauri::command]
+fn set_skip_intro(app: State<App>, on: bool) {
+    let settings = {
+        let mut s = app.shared.lock().unwrap();
+        s.settings.skip_intro = on;
+        s.settings.clone()
+    };
+    app.session.send(Command::SetSettings(Box::new(settings)));
+}
+
 /// Saves the song playing, with the mode and voices chosen, as a new MIDI file.
 #[tauri::command]
 fn save_midi(app: State<App>, path: String) -> Res<Vec<String>> {
@@ -1236,6 +1250,7 @@ fn build<R: Runtime>(builder: tauri::Builder<R>, start: Start) -> tauri::Builder
             set_mute,
             clear_mix,
             set_normalize,
+            set_skip_intro,
             get_rules,
             set_voice,
             save_midi,
@@ -1721,6 +1736,9 @@ mod tests {
         h.call("set_normalize", json!({"on": true})).unwrap();
         assert_eq!(h.call("get_state", json!({})).unwrap()["normalize"], true);
         h.call("set_normalize", json!({"on": false})).unwrap();
+        h.call("set_skip_intro", json!({"on": true})).unwrap();
+        assert_eq!(h.call("get_state", json!({})).unwrap()["skip_intro"], true);
+        h.call("set_skip_intro", json!({"on": false})).unwrap();
         // Choosing a mode performs the file again.
         h.call(
             "set_mode",
