@@ -103,6 +103,9 @@ struct StateOut {
     take: u64,
     rules: String,
     keep_octave: bool,
+    keep_repeats: bool,
+    /// Instruments at once in Relax and Lo-fi: a number, "all", or "" for automatic.
+    max_parts: String,
     version: &'static str,
     /// There's an address to look for updates at.
     update_url_set: bool,
@@ -114,6 +117,8 @@ struct StateOut {
     kept_from: Option<String>,
     /// Every song brought to the same loudness.
     normalize: bool,
+    /// Songs start at their first real note.
+    skip_intro: bool,
 }
 
 fn items_out(items: &[Item]) -> Vec<ItemOut> {
@@ -249,6 +254,8 @@ fn state_out(app: &App) -> StateOut {
         take: s.settings.take,
         rules: s.rules.clone(),
         keep_octave: s.settings.keep_octave,
+        keep_repeats: s.settings.keep_repeats,
+        max_parts: s.settings.max_parts.clone().unwrap_or_default(),
         version: updates::CURRENT,
         update_url_set: updates::url(&app.config).is_some(),
         check_updates_on_startup: s.check_updates_on_startup,
@@ -256,6 +263,7 @@ fn state_out(app: &App) -> StateOut {
         config_created: s.config_created.as_ref().map(|p| p.display().to_string()),
         kept_from: s.kept_from.clone(),
         normalize: s.settings.normalize.is_some(),
+        skip_intro: s.settings.skip_intro,
     }
 }
 
@@ -566,7 +574,7 @@ fn rules_for(settings: &Settings, rules: &str) -> Option<String> {
     (settings.style().is_some() && !rules.trim().is_empty()).then(|| rules.to_string())
 }
 
-/// Strength, take, rule changes and keeping the octave, applied mid-song like a mode.
+/// Strength, take, rule changes and the arrangement's choices, applied mid-song like a mode.
 #[tauri::command]
 fn set_performance(
     app: State<App>,
@@ -574,9 +582,14 @@ fn set_performance(
     take: u64,
     rules: String,
     keep_octave: bool,
+    keep_repeats: bool,
+    max_parts: String,
 ) -> Res<()> {
     mpp_core::perform::parse_strength(&strength).map_err(err)?;
     Rules::parse(&rules).map_err(err)?;
+    if !max_parts.is_empty() {
+        mpp_core::settings::parse_max_parts(&max_parts)?;
+    }
     let settings = {
         let mut s = app.shared.lock().unwrap();
         let mut n = s.settings.clone();
@@ -588,6 +601,8 @@ fn set_performance(
         }
         n.take = take;
         n.keep_octave = keep_octave && (n.relax || n.lofi);
+        n.keep_repeats = keep_repeats;
+        n.max_parts = (!max_parts.is_empty()).then_some(max_parts);
         n.rules = rules_for(&n, &rules);
         n.load_options(&app.config, Config::default())
             .map_err(err)?;
@@ -772,6 +787,17 @@ fn set_normalize(app: State<App>, on: bool) {
     let settings = {
         let mut s = app.shared.lock().unwrap();
         s.settings.normalize = on.then(|| "on".to_string());
+        s.settings.clone()
+    };
+    app.session.send(Command::SetSettings(Box::new(settings)));
+}
+
+/// Starts each song at its first real note (on), or with its silence and count-in (off).
+#[tauri::command]
+fn set_skip_intro(app: State<App>, on: bool) {
+    let settings = {
+        let mut s = app.shared.lock().unwrap();
+        s.settings.skip_intro = on;
         s.settings.clone()
     };
     app.session.send(Command::SetSettings(Box::new(settings)));
@@ -1236,6 +1262,7 @@ fn build<R: Runtime>(builder: tauri::Builder<R>, start: Start) -> tauri::Builder
             set_mute,
             clear_mix,
             set_normalize,
+            set_skip_intro,
             get_rules,
             set_voice,
             save_midi,
@@ -1604,7 +1631,7 @@ mod tests {
         .unwrap();
         h.call(
             "set_performance",
-            json!({"strength": "strong", "take": 2, "rules": "-pedal", "keepOctave": false}),
+            json!({"strength": "strong", "take": 2, "rules": "-pedal", "keepOctave": false, "keepRepeats": false, "maxParts": ""}),
         )
         .unwrap();
         let st = h.call("get_state", json!({})).unwrap();
@@ -1622,10 +1649,22 @@ mod tests {
             (pedal["default"].clone(), pedal["on"].clone()),
             (json!(true), json!(false))
         );
+        // Relax and Lo-fi's choices are kept while another mode plays.
+        let choose = |parts: &str| {
+            json!({"strength": "strong", "take": 2, "rules": "-pedal", "keepOctave": false,
+                   "keepRepeats": true, "maxParts": parts})
+        };
+        h.call("set_performance", choose("5")).unwrap();
+        let st = h.call("get_state", json!({})).unwrap();
+        assert_eq!(
+            (&st["keep_repeats"], &st["max_parts"]),
+            (&json!(true), &json!("5"))
+        );
+        assert!(h.call("set_performance", choose("lots")).is_err());
         // A rule kept off by one that replaces it says which, so the window can grey it out.
         h.call(
             "set_performance",
-            json!({"strength": "strong", "take": 2, "rules": "-pedal,+phrase-arch", "keepOctave": false}),
+            json!({"strength": "strong", "take": 2, "rules": "-pedal,+phrase-arch", "keepOctave": false, "keepRepeats": false, "maxParts": ""}),
         )
         .unwrap();
         let rules = h.call("get_rules", json!({"style": "pianist"})).unwrap();
@@ -1644,20 +1683,20 @@ mod tests {
         assert!(find("pedal")["replacedBy"].is_null());
         h.call(
             "set_performance",
-            json!({"strength": "strong", "take": 2, "rules": "-pedal", "keepOctave": false}),
+            json!({"strength": "strong", "take": 2, "rules": "-pedal", "keepOctave": false, "keepRepeats": false, "maxParts": ""}),
         )
         .unwrap();
         assert!(
             h.call(
                 "set_performance",
-                json!({"strength": "loud", "take": 0, "rules": "", "keepOctave": false})
+                json!({"strength": "loud", "take": 0, "rules": "", "keepOctave": false, "keepRepeats": false, "maxParts": ""})
             )
             .is_err()
         );
         assert!(
             h.call(
                 "set_performance",
-                json!({"strength": "normal", "take": 0, "rules": "+nonsense", "keepOctave": false})
+                json!({"strength": "normal", "take": 0, "rules": "+nonsense", "keepOctave": false, "keepRepeats": false, "maxParts": ""})
             )
             .is_err()
         );
@@ -1721,6 +1760,9 @@ mod tests {
         h.call("set_normalize", json!({"on": true})).unwrap();
         assert_eq!(h.call("get_state", json!({})).unwrap()["normalize"], true);
         h.call("set_normalize", json!({"on": false})).unwrap();
+        h.call("set_skip_intro", json!({"on": true})).unwrap();
+        assert_eq!(h.call("get_state", json!({})).unwrap()["skip_intro"], true);
+        h.call("set_skip_intro", json!({"on": false})).unwrap();
         // Choosing a mode performs the file again.
         h.call(
             "set_mode",

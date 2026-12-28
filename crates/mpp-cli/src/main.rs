@@ -250,16 +250,26 @@ struct PerformArgs {
     /// Relaxed background listening ("study mode"): softer, about 15% slower with a gently
     /// wandering tempo, longer notes, warmer instruments, a darker tone, more reverb, no crash
     /// cymbals, and high music moved down an octave or two.
-    #[arg(long, conflicts_with = "lofi")]
+    #[arg(long, conflicts_with = "lofi", group = "arrangement")]
     relax: bool,
     /// A lo-fi beats version: 70–90 BPM, swung, electric piano with seventh chords, a soft
     /// boom-bap drum pattern, a bass line if there is none, a slight tape wobble, and a lower
     /// register.
-    #[arg(long)]
+    #[arg(long, group = "arrangement")]
     lofi: bool,
     /// With --relax or --lofi: keep the song's own octave.
     #[arg(long)]
     keep_octave: bool,
+    /// With --relax or --lofi: keep repeating accompaniment figures at full loudness. Otherwise
+    /// a short figure that repeats for more than 5 seconds plays at 75% while another part has
+    /// the tune.
+    #[arg(long, requires = "arrangement")]
+    keep_repeats: bool,
+    /// With --relax or --lofi: the most instruments playing at once, besides drums (1–15),
+    /// `auto` or `all`. The tune and the bass stay; parts that add least are left out, phrase
+    /// by phrase. Default auto: 4, or more for a song that would lose its highest notes.
+    #[arg(long, value_name = "1-15|auto|all", requires = "arrangement")]
+    max_parts: Option<String>,
     /// With --relax: the tone's brightness, 0–127 (64 is neutral, lower is warmer but more
     /// muffled), or `off` to leave the keyboard's own tone. Default 58.
     #[arg(long, value_name = "0-127|off", requires = "relax")]
@@ -281,6 +291,10 @@ struct PerformArgs {
     /// songs. --normalize=compress also evens out loud and soft passages within each song.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "on", value_name = "compress")]
     normalize: Option<String>,
+    /// Start each song at its first real note, leaving out silence, a count-in or a metronome
+    /// before it. Drum intros stay.
+    #[arg(long)]
+    skip_intro: bool,
 }
 
 impl PerformArgs {
@@ -294,11 +308,14 @@ impl PerformArgs {
             relax: self.relax,
             lofi: self.lofi,
             keep_octave: self.keep_octave,
+            keep_repeats: self.keep_repeats,
+            max_parts: self.max_parts.clone(),
             relax_brightness: self.relax_brightness.clone(),
             relax_reverb: self.relax_reverb,
             relax_wander: self.relax_wander,
             effects: self.effects.clone(),
             normalize: self.normalize.clone(),
+            skip_intro: self.skip_intro,
             channels: c.channels.clone(),
             instrument: c.instrument.clone(),
             transpose: c.transpose,
@@ -2152,7 +2169,7 @@ fn cmd_convert(a: ConvertArgs) -> Result<()> {
     }
     if shaped && !matches!(out_kind(&out)?, OutKind::Midi | OutKind::Wav) {
         bail!(
-            "--pianist, --live, --relax, --lofi and --normalize shape how music is played, so they only apply to MIDI (.mid) and audio (.wav) output, not sheet music"
+            "--pianist, --live, --relax, --lofi, --normalize and --skip-intro shape how music is played, so they only apply to MIDI (.mid) and audio (.wav) output, not sheet music"
         );
     }
     let source_xml =
