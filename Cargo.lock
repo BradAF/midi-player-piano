@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "mpp-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -2385,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "mpp-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "mpp-gui"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "mpp-core",
