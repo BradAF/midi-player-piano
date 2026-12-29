@@ -642,7 +642,10 @@ impl Drop for Session {
 
 /// The song playing.
 struct Now {
+    /// Its place in the list, or where it was if it was taken out of the list.
     index: usize,
+    /// The entry it was started from, kept here so it still holds after the list changes.
+    item: Item,
     song: Arc<Song>,
     /// The next message to send.
     cursor: usize,
@@ -863,8 +866,7 @@ impl Engine {
         }
     }
 
-    fn load(&self, index: usize) -> anyhow::Result<Song> {
-        let item = &self.items[index];
+    fn load(&self, item: &Item) -> anyhow::Result<Song> {
         let (options, _) = self
             .settings
             .load_options(&self.options.config, self.output.keyboard.clone())?;
@@ -875,8 +877,8 @@ impl Engine {
         Ok(song)
     }
 
-    fn info(&self, index: usize, song: &Song) -> Vec<String> {
-        let mut lines: Vec<String> = self.items[index]
+    fn info(&self, item: &Item, song: &Song) -> Vec<String> {
+        let mut lines: Vec<String> = item
             .path
             .file_name()
             .map(|n| format!("File: {}", n.to_string_lossy()))
@@ -913,7 +915,7 @@ impl Engine {
                 return Flow::Continue;
             }
             self.mark_played(index);
-            match self.load(index) {
+            match self.load(&self.items[index]) {
                 Ok(s) => break s,
                 Err(e) => {
                     let _ = self.events.send(Event::SongFailed {
@@ -943,7 +945,7 @@ impl Engine {
             index,
             total: self.items.len(),
             title: song.title.clone(),
-            info: self.info(index, &song),
+            info: self.info(&self.items[index], &song),
             view: self.view(&song),
         });
         for m in reset_messages(self.options.reset) {
@@ -971,6 +973,7 @@ impl Engine {
         let duration_us = song.duration_us;
         self.now = Some(Now {
             index,
+            item: self.items[index].clone(),
             song: Arc::new(song),
             cursor: 0,
             start: Instant::now(),
@@ -1055,10 +1058,10 @@ impl Engine {
     /// beat. Returns false, keeping the old version, if it can't be prepared.
     fn reprepare(&mut self) -> bool {
         let Some(n) = &self.now else { return true };
-        let index = n.index;
+        let item = n.item.clone();
         let old = n.song.clone();
         let pos = self.position().unwrap_or(0);
-        match self.load(index) {
+        match self.load(&item) {
             Ok(song) => {
                 let beat = old.beats.beat_at(pos);
                 let to = if pos >= old.duration_us {
@@ -1066,7 +1069,7 @@ impl Engine {
                 } else {
                     song.beats.us_at(beat)
                 };
-                let info = self.info(index, &song);
+                let info = self.info(&item, &song);
                 let view = self.view(&song);
                 let _ = self.output.sink.set_gain_db(song.info.makeup_db);
                 self.jump(Some(Arc::new(song)), to);
@@ -1155,7 +1158,9 @@ impl Engine {
             }
             Command::SetPlaylist(items) => {
                 if let Some(n) = &mut self.now {
-                    let path = &self.items[n.index].path;
+                    // The playing song may have been taken out of the list already (it was
+                    // cleared, say), so it's found by its own path, not by its old place.
+                    let path = &n.item.path;
                     // A file listed twice: the copy nearest its old place.
                     let found = items
                         .iter()
@@ -1166,7 +1171,9 @@ impl Engine {
                     match found {
                         Some(i) => n.index = i,
                         // Gone from the list: the next song is the one now at its place.
-                        None => n.index = n.index.saturating_sub(1).min(items.len()),
+                        None => {
+                            n.index = n.index.saturating_sub(1).min(items.len().saturating_sub(1))
+                        }
                     }
                 }
                 self.items = items;
@@ -1181,6 +1188,11 @@ impl Engine {
             Command::Renamed { from, to } => {
                 for i in self.items.iter_mut().filter(|i| i.path == from) {
                     i.path = to.clone();
+                }
+                if let Some(n) = &mut self.now
+                    && n.item.path == from
+                {
+                    n.item.path = to;
                 }
             }
             Command::SetSettings(s) => {
@@ -1440,6 +1452,43 @@ mod tests {
             events
                 .last()
                 .map(|e| format!("{e:?}").chars().take(200).collect::<String>())
+        );
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_list_cleared_and_refilled_while_playing_keeps_the_engine_going() {
+        let d = dir("refilled");
+        let a = song(&d, "a.mid", 60);
+        let b = song(&d, "b.mid", 12);
+        let sink = MemorySink::default();
+        let (tx, rx) = mpsc::channel();
+        let s = Session::spawn(
+            output(&sink),
+            items(&[&a]),
+            Settings::default(),
+            quick(),
+            tx,
+        );
+        wait_for(&rx, |e| matches!(e, Event::SongStarted { index: 0, .. }));
+        // Clear, then add the folder again (now with more in it), as the window does.
+        s.send(Command::SetPlaylist(Vec::new()));
+        s.send(Command::SetPlaylist(items(&[&b, &a])));
+        s.send(Command::TogglePause);
+        wait_for(&rx, |e| matches!(e, Event::Paused(true)));
+        s.send(Command::TogglePause);
+        wait_for(&rx, |e| matches!(e, Event::Paused(false)));
+        // Settings still reach the song playing, found at its new place.
+        s.send(Command::SetSettings(Box::new(Settings {
+            tempo: Some(300.0),
+            ..Default::default()
+        })));
+        let events = wait_for(&rx, |e| {
+            matches!(e, Event::SongChanged { .. } | Event::SettingsFailed(_))
+        });
+        assert!(
+            matches!(events.last(), Some(Event::SongChanged { info, .. }) if info[0] == "File: a.mid")
         );
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
